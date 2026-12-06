@@ -39,6 +39,7 @@ export function creerStore(url, cle) {
 
     // --- Référentiels
     async types() { return verifier(await sb.from('types_culte').select('*').order('ordre')); },
+    async majDepartement(id, patch) { verifier(await sb.from('departements').update(patch).eq('id', id)); },
     async departements() { return verifier(await sb.from('departements').select('*').order('ministere').order('ordre')); },
 
     // --- Public
@@ -93,12 +94,59 @@ export function creerStore(url, cle) {
     async terminer(culteId) { verifier(await sb.rpc('direct_terminer', { p_culte: culteId })); },
     async reinitialiser(culteId) { verifier(await sb.rpc('direct_reinitialiser', { p_culte: culteId })); },
 
+
+    // --- Phase 2 : serviteurs, programme de service, présences
+    async chefs() { return verifier(await sb.from('chefs_departement').select('*')); },
+    async definirChefs(profilId, depIds) {
+      verifier(await sb.from('chefs_departement').delete().eq('profil_id', profilId));
+      if (depIds.length) verifier(await sb.from('chefs_departement').insert(depIds.map(d => ({ profil_id: profilId, departement_id: d }))));
+    },
+    async departementsGeres() {
+      const p = await this.monProfil();
+      if (!p) return [];
+      if (['admin', 'gestion'].includes(p.role)) return (await this.departements()).map(d => d.id);
+      if (p.role !== 'chef_departement') return [];
+      return verifier(await sb.from('chefs_departement').select('departement_id').eq('profil_id', p.id)).map(x => x.departement_id);
+    },
+    async serviteurs() { return verifier(await sb.from('serviteurs').select('*').order('nom')); },
+    async ajouterServiteurs(lignes) { verifier(await sb.from('serviteurs').insert(lignes)); },
+    async majServiteur(id, patch) { verifier(await sb.from('serviteurs').update(patch).eq('id', id)); },
+    async supprimerServiteur(id) { verifier(await sb.from('serviteurs').delete().eq('id', id)); },
+    async affectations(culteId) {
+      return verifier(await sb.from('affectations').select('*, serviteurs(nom)').eq('culte_id', culteId))
+        .map(a => ({ ...a, nom: a.serviteurs?.nom ?? '' }));
+    },
+    async ajouterAffectation(a) { verifier(await sb.from('affectations').insert(a)); },
+    async majAffectation(id, patch) { verifier(await sb.from('affectations').update(patch).eq('id', id)); },
+    async supprimerAffectation(id) { verifier(await sb.from('affectations').delete().eq('id', id)); },
+    async pointer(id, etape, present = true) { verifier(await sb.rpc('pointer', { p_affectation: id, p_etape: etape, p_present: present, p_mode: 'case' })); },
+    async confirmerPresence(id) { verifier(await sb.rpc('confirmer_presence', { p_affectation: id })); },
+    async copierPlanning(dest, source, dep = null) { return verifier(await sb.rpc('copier_planning', { p_dest: dest, p_source: source, p_dep: dep })); },
+    async cultesEntre(debut, fin) {
+      return verifier(await sb.from('cultes').select('*').gte('date_culte', debut).lte('date_culte', fin)
+        .order('date_culte').order('heure_debut'));
+    },
+    async affectationsDe(ids) {
+      if (!ids.length) return [];
+      return verifier(await sb.from('affectations').select('*').in('culte_id', ids));
+    },
+    async preparerMois(mois) { return verifier(await sb.rpc('preparer_mois', { p_mois: mois })); },
+    async rotations() { return verifier(await sb.from('rotations').select('*')); },
+    async enregistrerRotation(r) { verifier(await sb.from('rotations').upsert(r)); },
+    async appliquerRotation(culte, dep) { return verifier(await sb.rpc('appliquer_rotation', { p_culte: culte, p_dep: dep })); },
+    async scanInfos(code) { return verifier(await sb.rpc('scan_infos', { p_code: code }))[0] ?? null; },
+    async scanPointer(code, etape) { verifier(await sb.rpc('scan_pointer', { p_code: code, p_etape: etape })); },
+    async pointagePublicCulte(culte, jeton) { return verifier(await sb.rpc('pointage_public_culte', { p_culte: culte, p_jeton: jeton }))[0] ?? null; },
+    async pointagePublicListe(culte, jeton) { return verifier(await sb.rpc('pointage_public_liste', { p_culte: culte, p_jeton: jeton })); },
+    async pointagePublic(culte, jeton, aff, etape) { verifier(await sb.rpc('pointage_public', { p_culte: culte, p_jeton: jeton, p_affectation: aff, p_etape: etape })); },
+
     // Temps réel : rappelle cb() à chaque changement du culte, de son timing ou de ses annonces
     abonner(culteId, cb) {
       const ch = sb.channel('culte-' + culteId)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'timing_items', filter: `culte_id=eq.${culteId}` }, cb)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'cultes', filter: `id=eq.${culteId}` }, cb)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'annonces', filter: `culte_id=eq.${culteId}` }, cb)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'affectations', filter: `culte_id=eq.${culteId}` }, cb)
         .subscribe();
       return () => sb.removeChannel(ch);
     },

@@ -6,8 +6,9 @@
 import * as cfg from './config.js';
 import {
   esc, hm, versHeure, hFr, dateFr, quandFr, isoDate, dateLocale, instant,
-  chrono, ecartFr, libelleCulte,
+  chrono, ecartFr, libelleCulte, equipesDuMois,
 } from './util.js';
+import qrcode from './vendor/qrcode.js';
 
 const store = cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY
   ? (await import('./store-supabase.js')).creerStore(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY)
@@ -20,13 +21,30 @@ const ROLES = {
 const SUPPORTS = { aucun: 'Aucun support', attendu: 'Support attendu', recu: 'Support reçu', valide: 'Support validé', refuse: 'Support refusé' };
 const STATUTS = { soumise: 'À valider', validee: 'Validée', refusee: 'Refusée' };
 
-const etat = { profil: null, types: [], desabonner: null, minuterie: null, rendu: 0 };
+const etat = { profil: null, types: [], deps: [], desabonner: null, minuterie: null, rendu: 0, depsOuverts: new Set(), depServ: null };
 const vue = document.getElementById('vue');
 
 const role = () => etat.profil?.role;
 const estEquipe = () => ['admin', 'gestion'].includes(role());
 const voitAnnonces = () => ['admin', 'gestion', 'communication'].includes(role());
 const estMembre = () => !!role() && role() !== 'en_attente';
+const estChef = () => role() === 'chef_departement';
+const voitService = () => estEquipe() || estChef();
+const baseUrl = () => location.href.split('#')[0];
+async function deps() { if (!etat.deps.length) etat.deps = await store.departements(); return etat.deps; }
+const nomDep = id => etat.deps.find(d => d.id === id)?.nom ?? '';
+const visDep = d => d?.visibilite ?? 'normal';
+const RANG_VIS = { vedette: 0, normal: 1, masque: 2 };
+// Départements triés : en vedette d'abord, puis les autres (ordre de l'organigramme conservé)
+const triDeps = l => [...l].sort((a, b) => RANG_VIS[visDep(a)] - RANG_VIS[visDep(b)]);
+const etoile = d => visDep(d) === 'vedette' ? '★ ' : '';
+// Options d'une liste déroulante, groupées : En vedette / Autres / Masqués
+function optionsDeps(l, choisi, suffixe = () => '') {
+  const g = (t, x) => x.length ? `<optgroup label="${t}">${x.map(d => `<option value="${d.id}" ${d.id === choisi ? 'selected' : ''}>${esc(d.nom)}${suffixe(d)}</option>`).join('')}</optgroup>` : '';
+  return g('En vedette', l.filter(d => visDep(d) === 'vedette')) + g('Autres départements', l.filter(d => visDep(d) === 'normal')) + g('Masqués', l.filter(d => visDep(d) === 'masque'));
+}
+function qrSvg(texte) { const q = qrcode(0, 'M'); q.addData(texte); q.make(); return q.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); }
+const heureCourte = ts => { const d = new Date(ts); return `${d.getHours()}h${String(d.getMinutes()).padStart(2, '0')}`; };
 
 // ---------------------------------------------------------------- outils d'affichage
 function toast(msg, type = 'ok') {
@@ -59,6 +77,18 @@ function dialogue(message, { champ = false, defaut = '', ok = 'Confirmer', dange
   });
 }
 const confirmer = (m, o = {}) => dialogue(m, o);
+// Boîte libre : contenu HTML déjà échappé ; lire(d) donne la valeur renvoyée quand on valide
+function boite(html, { ok = 'Fermer', annuler = true, lire = () => true, large = false } = {}) {
+  return new Promise(resolve => {
+    const d = document.createElement('dialog');
+    d.className = 'boite' + (large ? ' large' : '');
+    d.innerHTML = `<form method="dialog">${html}<div class="actions-form"><button value="ok" class="btn">${esc(ok)}</button>
+      ${annuler ? '<button value="non" class="btn secondaire">Annuler</button>' : ''}</div></form>`;
+    document.body.appendChild(d);
+    d.addEventListener('close', () => { const v = d.returnValue === 'ok' ? lire(d) : null; d.remove(); resolve(v); });
+    d.showModal();
+  });
+}
 const saisir = (m, defaut) => dialogue(m, { champ: true, defaut, ok: 'Enregistrer' });
 
 function entete(tag, titre, droite = '') {
@@ -80,9 +110,10 @@ function barre() {
   const liens = [];
   if (estMembre()) liens.push(['#/', 'Cultes']);
   liens.push(['#/deposer', 'Déposer une annonce']);
+  if (voitService()) liens.push(['#/programme', 'Programme'], ['#/serviteurs', 'Serviteurs']);
   if (estEquipe()) liens.push(['#/equipe', 'Équipe']);
   const ici = location.hash || '#/';
-  nav.innerHTML = liens.map(([h, l]) => `<a href="${h}" class="${ici === h || (h === '#/' && ici.startsWith('#/culte')) ? 'actif' : ''}">${l}</a>`).join('')
+  nav.innerHTML = liens.map(([h, l]) => `<a href="${h}" class="${ici === h || (h === '#/' && ici.startsWith('#/culte')) || (h === '#/programme' && ici.startsWith('#/programme')) ? 'actif' : ''}">${l}</a>`).join('')
     + (etat.profil
       ? `<span class="moi" title="${esc(etat.profil.email)}">${esc(etat.profil.nom || etat.profil.email)}</span><button class="lien" data-act="deconnexion">Déconnexion</button>`
       : `<a href="#/connexion" class="${ici === '#/connexion' ? 'actif' : ''}">Connexion</a>`);
@@ -91,7 +122,7 @@ function barre() {
   if (store.demo) {
     demo.hidden = false;
     demo.innerHTML = `<b>Mode démo</b> — données d’essai dans ce navigateur. Voir comme :
-      <select id="demo-role">${store.rolesDemo.map(r => `<option value="${r}" ${store.roleDemo() === r ? 'selected' : ''}>${r === 'public' ? 'Public (sans compte)' : esc(ROLES[r])}</option>`).join('')}</select>
+      <select id="demo-role">${store.rolesDemo.map(r => `<option value="${r}" ${store.roleDemo() === r ? 'selected' : ''}>${r === 'public' ? 'Public (sans compte)' : r === 'chef' ? 'Chef de département (Portiers)' : esc(ROLES[r])}</option>`).join('')}</select>
       <button class="lien" data-act="demo-reset">Réinitialiser la démo</button>`;
   }
 }
@@ -108,11 +139,16 @@ async function router() {
   try {
     if (h[0] === 'deposer') return await vueDepot();
     if (h[0] === 'connexion') return vueConnexion();
+    if (h[0] === 'pointer' && h[3]) return await vuePointer(h[1], h[2], h[3]);
+    if (h[0] === 'scan' && h[1] && !etat.profil) { sessionStorage.setItem('hesed-apres-connexion', location.hash); return vueConnexion(); }
     if (!etat.profil) return vueAccueilPublic();
     if (!estMembre()) return vueAttente();
     if (h[0] === 'culte' && h[1]) return await vueCulte(h[1], h[2] || 'timing');
     if (h[0] === 'nouveau' && estEquipe()) return vueNouveau();
     if (h[0] === 'equipe' && estEquipe()) return await vueEquipe();
+    if (h[0] === 'serviteurs' && voitService()) return await vueServiteurs();
+    if (h[0] === 'programme' && voitService()) return await vueProgramme(h[1]);
+    if (h[0] === 'scan' && h[1]) return await vueScan(h[1]);
     return await vueAccueil();
   } catch (e) {
     vue.innerHTML = `<div class="carte vide"><h2>Oups</h2><p>${esc(e.message)}</p><a class="btn" href="#/">Retour à l’accueil</a></div>`;
@@ -174,7 +210,7 @@ function vueConnexion() {
   });
   vue.querySelector('#f-cx').onsubmit = async e => {
     e.preventDefault(); const f = new FormData(e.target);
-    if (await action(() => store.connexion(f.get('email'), f.get('mdp')))) location.hash = '#/';
+    if (await action(() => store.connexion(f.get('email'), f.get('mdp')))) { location.hash = sessionStorage.getItem('hesed-apres-connexion') || '#/'; sessionStorage.removeItem('hesed-apres-connexion'); }
   };
   vue.querySelector('#f-ins').onsubmit = async e => {
     e.preventDefault(); const f = new FormData(e.target);
@@ -285,7 +321,7 @@ async function vueAccueil() {
         <a class="btn petit ${c.statut === 'en_cours' ? 'rouge' : 'secondaire'}" href="#/culte/${c.id}/direct">Direct</a></div></div>`;
   };
   vue.innerHTML = entete('Cultes', 'PROCHAINS CULTES', estEquipe()
-    ? `<button class="btn secondaire" data-act="ajout-dimanche">+ Cultes du dimanche</button><a class="btn" href="#/nouveau">+ Nouveau culte</a>` : '')
+    ? `<button class="btn" data-act="preparer-mois">Préparer le mois</button><button class="btn secondaire" data-act="ajout-dimanche">+ Cultes du dimanche</button><a class="btn secondaire" href="#/nouveau">+ Culte spécial</a>` : '')
     + `<form id="f-dim" class="carte ligne" hidden>
         <label>Dimanche du<input type="date" name="d" value="${prochainDimanche()}" required></label>
         <label class="check"><input type="checkbox" name="mer" checked> avec le mercredi précédent</label>
@@ -361,7 +397,7 @@ async function vueCulte(id, onglet) {
       <span>Annonces : ${Date.now() <= Date.parse(c.annonces_cloture) ? 'ouvertes jusqu’au ' : 'fermées depuis le '}${quandFr(c.annonces_cloture)}</span>
       ${c.statut === 'annule' ? '<span class="pastille">Culte annulé</span>' : ''}</div>
     ${estEquipe() ? formCulte(c) : ''}
-    <nav class="onglets">${[['timing', 'Conducteur'], ['annonces', 'Annonces'], ['direct', 'Direct']].map(([k, l]) =>
+    <nav class="onglets">${[['timing', 'Conducteur'], ['annonces', 'Annonces'], ['direct', 'Direct'], ...(voitService() ? [['service', 'Service']] : [])].map(([k, l]) =>
       `<a href="#/culte/${id}${k === 'timing' ? '' : '/' + k}" class="${onglet === k ? 'actif' : ''}">${l}</a>`).join('')}</nav>
     <div id="contenu"></div>`;
   vue.innerHTML = tete;
@@ -369,6 +405,7 @@ async function vueCulte(id, onglet) {
   const zone = vue.querySelector('#contenu');
   if (onglet === 'annonces') await ongletAnnonces(c, zone);
   else if (onglet === 'direct') await ongletDirect(c, zone);
+  else if (onglet === 'service' && voitService()) await ongletService(c, zone);
   else await ongletTiming(c, zone);
 }
 
@@ -505,7 +542,7 @@ async function ongletTiming(c, zone) {
         ${carteValidation('ministre', 'Ministre des cultes', c.valide_ministre_nom, c.valide_ministre_le, role() === 'admin')}</div></section>
     ${impression}`;
 
-  zone.querySelectorAll('[data-act=imprimer]').forEach(b => b.onclick = () => { try { window.print(); } catch { toast('Impression indisponible ici.', 'err'); } });
+  zone.querySelectorAll('[data-act=imprimer]').forEach(b => b.onclick = () => { document.body.classList.add('impr-conducteur'); try { window.print(); } catch { toast('Impression indisponible ici.', 'err'); } setTimeout(() => document.body.classList.remove('impr-conducteur'), 500); });
   zone.querySelectorAll('[data-act=valider-cond],[data-act=devalider]').forEach(b => b.onclick = async () => {
     const valider = b.dataset.act === 'valider-cond';
     if (await action(() => store.validerConducteur(c.id, b.dataset.qui, valider), valider ? 'Conducteur validé.' : 'Validation retirée.')) router();
@@ -774,28 +811,391 @@ async function ongletDirect(c0, zone) {
 
 // ---------------------------------------------------------------- équipe (comptes et rôles)
 async function vueEquipe() {
-  const profils = await store.profils();
+  const [profils, chefs] = await Promise.all([store.profils(), store.chefs()]);
+  await deps();
   const admin = role() === 'admin';
+  const depsDe = id => chefs.filter(x => x.profil_id === id).map(x => nomDep(x.departement_id));
   const attente = profils.filter(p => p.role === 'en_attente').length;
   vue.innerHTML = entete('Équipe', 'COMPTES ET RÔLES')
     + (attente ? `<div class="encadre fort"><p><b>${attente} compte${attente > 1 ? 's' : ''} en attente</b> de validation.</p></div>` : '')
     + `<div class="carte"><table class="timing"><thead><tr><th>Nom</th><th>Courriel</th><th>Rôle</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
       ${profils.map(p => `<tr data-id="${p.id}"><td><b>${esc(p.nom || '—')}</b></td><td>${esc(p.email ?? '')}</td>
-        <td>${admin && p.id !== etat.profil.id ? `<select data-act="role">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${p.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : esc(ROLES[p.role])}</td>
+        <td>${admin && p.id !== etat.profil.id ? `<select data-act="role">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${p.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : esc(ROLES[p.role])}
+          ${p.role === 'chef_departement' ? `<div class="chef-deps">${depsDe(p.id).length ? esc(depsDe(p.id).join(', ')) : '<span class="rouge">Aucun département</span>'} <button class="lien" data-act="chef-deps">Choisir ses départements</button></div>` : ''}</td>
         ${admin ? `<td>${p.id !== etat.profil.id ? '<button class="lien danger" data-act="suppr">Retirer</button>' : '<span class="muet">toi</span>'}</td>` : ''}</tr>`).join('')}
     </tbody></table></div>
+    ${admin ? `<details class="carte deps-service"><summary><b>Départements de service</b> <span class="muet">— ${etat.deps.filter(d => visDep(d) === 'vedette').length} en vedette, ${etat.deps.filter(d => visDep(d) === 'masque').length} masqués</span></summary>
+      <p class="aide">En vedette : en tête des listes et toujours suivis dans le Programme du mois. Masqué : absent des pages Service, Programme et Serviteurs (le formulaire d’annonces garde tous les départements).</p>
+      <table class="timing"><thead><tr><th>Ministère</th><th>Département</th><th>Classement</th></tr></thead><tbody>
+      ${etat.deps.map(d => `<tr data-dep="${d.id}" class="vis-${visDep(d)}"><td class="muet">${esc(d.ministere)}</td><td><b>${etoile(d)}${esc(d.nom)}</b></td>
+        <td><select data-act="vis">${[['vedette', '★ En vedette'], ['normal', 'Normal'], ['masque', 'Masqué']].map(([k, l]) => `<option value="${k}" ${visDep(d) === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td></tr>`).join('')}
+      </tbody></table></details>` : ''}
     <div class="encadre"><span class="script">Les rôles</span><ul class="liste">
       <li><b>Administrateur</b> : tout, y compris les rôles (ministère du culte).</li>
       <li><b>Gestion du culte</b> : cultes, timing, validation des annonces, pilotage du direct.</li>
       <li><b>Communication</b> : lit toutes les annonces et leurs supports, et le timing.</li>
-      <li><b>Lecteur</b> et <b>chef de département</b> : lisent le timing, les annonces validées et suivent le direct.</li></ul>
+      <li><b>Chef de département</b> : gère la liste des serviteurs et le programme de service de ses départements, pointe les présences.</li>
+      <li><b>Lecteur</b> : lit le conducteur, les annonces validées et suit le direct.</li></ul>
       <p>Pour ajouter quelqu’un : il crée son compte sur la page Connexion, puis tu lui donnes un rôle ici.</p></div>`;
   vue.querySelectorAll('[data-act=role]').forEach(s => s.onchange = async () => {
     await action(() => store.majProfil(s.closest('tr').dataset.id, { role: s.value }), 'Rôle mis à jour.'); router();
   });
+  vue.querySelectorAll('[data-act=vis]').forEach(sel => sel.onchange = async () => {
+    const id = sel.closest('tr').dataset.dep;
+    if (await action(() => store.majDepartement(id, { visibilite: sel.value }), 'Classement enregistré.')) {
+      etat.deps.find(d => d.id === id).visibilite = sel.value;
+      const tr = sel.closest('tr'); tr.className = 'vis-' + sel.value; tr.querySelector('b').textContent = etoile(etat.deps.find(d => d.id === id)) + nomDep(id);
+    }
+  });
+  vue.querySelectorAll('[data-act=chef-deps]').forEach(b => b.onclick = async () => {
+    const id = b.closest('tr').dataset.id; const actuels = chefs.filter(x => x.profil_id === id).map(x => x.departement_id);
+    const caseDep = d => `<label class="check"><input type="checkbox" value="${d.id}" ${actuels.includes(d.id) ? 'checked' : ''}> ${esc(d.nom)}</label>`;
+    const parMin = {}; etat.deps.filter(d => visDep(d) === 'normal').forEach(d => { (parMin[d.ministere] ??= []).push(d); });
+    const masques = etat.deps.filter(d => visDep(d) === 'masque');
+    const choix = await boite(`<p>Départements gérés par <b>${esc(profils.find(x => x.id === id)?.nom || '')}</b></p>
+      <div class="choix-deps"><fieldset class="vedette"><legend>★ Départements de service en vedette</legend>${etat.deps.filter(d => visDep(d) === 'vedette').map(caseDep).join('')}</fieldset>
+        ${Object.entries(parMin).map(([m, l]) => `<fieldset><legend>${esc(m)}</legend>${l.map(caseDep).join('')}</fieldset>`).join('')}
+        ${masques.length ? `<details ${masques.some(d => actuels.includes(d.id)) ? 'open' : ''}><summary>Départements masqués (${masques.length})</summary><fieldset>${masques.map(caseDep).join('')}</fieldset></details>` : ''}</div>`,
+      { ok: 'Enregistrer', lire: d => [...d.querySelectorAll('input:checked')].map(x => x.value) });
+    if (choix) { await action(() => store.definirChefs(id, choix), 'Départements enregistrés.'); router(); }
+  });
   vue.querySelectorAll('[data-act=suppr]').forEach(b => b.onclick = async () => {
     if (!await confirmer('Retirer ce compte de la plateforme ?')) return;
     await action(() => store.supprimerProfil(b.closest('tr').dataset.id), 'Compte retiré.'); router();
+  });
+}
+
+// ---------------------------------------------------------------- phase 2 : programme de service et présences
+const TYPES_SERVICE = { service: 'En service', reserve: 'Réserve', renfort: 'Renfort' };
+const MODES = { case: 'coché', qr_chef: 'QR scanné', qr_libre: 'auto-pointé' };
+
+function urlPointage(c, etape) { return `${baseUrl()}#/pointer/${c.id}/${etape}/${c.jeton_pointage}`; }
+function urlScan(code) { return `${baseUrl()}#/scan/${code}`; }
+
+async function ongletService(c, zone) {
+  const [aff, servs, geres, rots] = await Promise.all([store.affectations(c.id), store.serviteurs(), store.departementsGeres(), store.rotations(), deps()]);
+  const eqDe = id => servs.find(s => s.id === id)?.equipe;
+  const equipe = estEquipe();
+  const depsAff = new Set(aff.map(a => a.departement_id));
+  const visibles = triDeps(etat.deps.filter(d => equipe ? (depsAff.has(d.id) || etat.depsOuverts.has(d.id) || rots.some(r => r.actif && r.departement_id === d.id)) : geres.includes(d.id)));
+  const actifs = aff.filter(a => a.type !== 'reserve');
+  const n = f => aff.filter(f).length;
+  const resume = `<div class="resume">
+      <div><small>Au programme</small><b>${actifs.length}</b></div>
+      <div><small>En réserve</small><b>${n(a => a.type === 'reserve')}</b></div>
+      <div><small>À la prière</small><b>${n(a => a.priere_le)}</b></div>
+      <div><small>Au poste</small><b>${n(a => a.poste_le)}</b></div>
+      <div><small>Absents</small><b>${n(a => a.absence)}</b></div>
+      <div class="etat-fin">${n(a => a.a_confirmer) ? `<span class="pastille or">${n(a => a.a_confirmer)} à confirmer</span>` : ''}</div></div>`;
+
+  const bouton = (a, etape) => {
+    const t = a[etape + '_le'];
+    return `<button class="pointe ${t ? 'fait' : ''} ${t && a[etape + '_mode'] === 'qr_libre' ? 'auto' : ''}" data-act="pointe" data-etape="${etape}" data-id="${a.id}" title="${t ? 'Pointé (' + MODES[a[etape + '_mode']] + ') — cliquer pour annuler' : 'Cliquer pour pointer'}">
+      ${t ? `✓ ${heureCourte(t)}` : (etape === 'priere' ? 'Prière' : 'Poste')}</button>`;
+  };
+  const ligne = a => `<tr data-id="${a.id}" class="${a.absence ? 'abs' : ''}">
+      <td class="nom"><b>${esc(a.nom)}</b> ${eqDe(a.serviteur_id) ? `<span class="puce">${esc(eqDe(a.serviteur_id))}</span>` : ''} ${a.type !== 'service' ? `<span class="puce ${a.type === 'renfort' ? 'or' : ''}">${TYPES_SERVICE[a.type]}</span>` : ''}
+        ${a.a_confirmer ? `<span class="puce alerte">À confirmer</span> <button class="lien" data-act="confirmer-pres">Confirmer</button>` : ''}</td>
+      <td><input data-champ-aff="poste" value="${esc(a.poste ?? '')}" placeholder="Poste" maxlength="80"></td>
+      <td class="p">${bouton(a, 'priere')}</td><td class="p">${bouton(a, 'poste')}</td>
+      <td><select data-champ-aff="type">${Object.entries(TYPES_SERVICE).map(([k, l]) => `<option value="${k}" ${a.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+      <td><select data-champ-aff="absence"><option value="">Présent·e / prévu·e</option><option value="absent" ${a.absence === 'absent' ? 'selected' : ''}>Absent·e</option><option value="excuse" ${a.absence === 'excuse' ? 'selected' : ''}>Excusé·e</option></select></td>
+      <td class="outils"><button class="x" data-act="retirer-aff" title="Retirer du programme">✕</button></td></tr>`;
+  const section = d => {
+    const l = aff.filter(a => a.departement_id === d.id).sort((a, b) => (a.type === 'reserve') - (b.type === 'reserve') || a.nom.localeCompare(b.nom));
+    const libres = servs.filter(s => s.departement_id === d.id && s.actif && !l.some(a => a.serviteur_id === s.id));
+    const rot = rots.find(r => r.departement_id === d.id && r.actif);
+    const eqs = rot ? equipesDuMois(rot, c.date_culte) : [];
+    return `<section class="dep-service" data-dep="${d.id}">
+      ${rot ? `<div class="rotation-bande"><span>Équipes du mois : <b>${esc(eqs.join(' et '))}</b></span><button class="btn petit secondaire" data-act="appliquer-rot" data-dep="${d.id}">Appliquer la rotation</button></div>` : ''}
+      <header><h3>${etoile(d)}${esc(d.nom)}</h3><span class="muet">${l.filter(a => a.type !== 'reserve').length} au programme · ${l.filter(a => a.priere_le).length} à la prière · ${l.filter(a => a.poste_le).length} au poste</span></header>
+      ${l.length ? `<table class="timing service"><thead><tr><th>Serviteur</th><th>Poste</th><th>Prière</th><th>Au poste</th><th>Type</th><th>Présence</th><th></th></tr></thead><tbody>${l.map(ligne).join('')}</tbody></table>`
+        : '<p class="muet">Personne au programme pour ce culte.</p>'}
+      <form class="ajout-aff ligne-form">${libres.length
+        ? `<select name="sv" required><option value="">+ Ajouter un serviteur…</option>${libres.map(s => `<option value="${s.id}">${esc(s.nom)}</option>`).join('')}</select>
+           <input name="poste" placeholder="Poste (facultatif)" maxlength="80"><select name="type">${Object.entries(TYPES_SERVICE).map(([k, l2]) => `<option value="${k}">${l2}</option>`).join('')}</select><button class="btn petit">Ajouter</button>`
+        : `<span class="muet">Tous les serviteurs actifs sont au programme.</span>`}
+        <a class="lien" href="#/serviteurs" data-dep-lien="${d.id}">Gérer la liste des serviteurs</a></form></section>`;
+  };
+  const precedents = (await store.cultesPasses(c.date_culte, 12)).filter(x => x.id !== c.id);
+  precedents.sort((a, b) => (b.type_code === c.type_code) - (a.type_code === c.type_code));
+  zone.innerHTML = resume + `<div class="barre-outils">
+      <button class="btn petit" data-act="qr-pointage">QR de pointage à afficher</button>
+      ${precedents.length ? `<select id="sel-copie"><option value="">Copier le planning d’un culte précédent…</option>${precedents.map(p => `<option value="${p.id}">${dateFr(p.date_culte)} — ${esc(libelleCulte(p, etat.types))}</option>`).join('')}</select>` : ''}
+      ${equipe ? `<select id="sel-dep"><option value="">+ Ajouter un département au programme…</option>${optionsDeps(etat.deps.filter(d => !visibles.includes(d) && visDep(d) !== 'masque'))}</select>` : ''}
+      <button class="btn petit secondaire" data-act="imprimer-service">Imprimer</button></div>
+    <p class="aide">Cliquer « Prière » ou « Poste » pour pointer (cliquer à nouveau pour annuler). Le QR personnel d’un serviteur, scanné avec l’appareil photo du téléphone, pointe aussi. Un pointage fait par le serviteur lui-même sur le QR affiché reste « à confirmer ».</p>
+    ${visibles.length ? visibles.map(section).join('') : `<div class="carte vide"><p>${equipe ? 'Aucun département au programme : utilise « + Ajouter un département » ou « Copier le planning ».' : 'Aucun département ne t’est attribué. Demande au ministère des cultes de te l’attribuer.'}</p></div>`}`;
+
+  zone.querySelectorAll('[data-act=pointe]').forEach(b => b.onclick = async () => {
+    const a = aff.find(x => x.id === b.dataset.id); const fait = !!a[b.dataset.etape + '_le'];
+    if (await action(() => store.pointer(a.id, b.dataset.etape, !fait))) router();
+  });
+  zone.querySelectorAll('[data-act=confirmer-pres]').forEach(b => b.onclick = async () => {
+    if (await action(() => store.confirmerPresence(b.closest('tr').dataset.id), 'Présence confirmée.')) router();
+  });
+  zone.querySelectorAll('[data-champ-aff]').forEach(el => el.onchange = async () => {
+    const v = el.value.trim() || null;
+    if (await action(() => store.majAffectation(el.closest('tr').dataset.id, { [el.dataset.champAff]: v }))) { if (el.dataset.champAff !== 'poste') router(); }
+  });
+  zone.querySelectorAll('[data-act=retirer-aff]').forEach(b => b.onclick = async () => {
+    if (await confirmer('Retirer ce serviteur du programme de ce culte ?')) { await action(() => store.supprimerAffectation(b.closest('tr').dataset.id)); router(); }
+  });
+  zone.querySelectorAll('.ajout-aff').forEach(f => f.onsubmit = async e => {
+    e.preventDefault(); if (!f.sv?.value) return;
+    if (await action(() => store.ajouterAffectation({ culte_id: c.id, serviteur_id: f.sv.value, poste: f.poste.value.trim() || null, type: f.type.value }), 'Ajouté au programme.')) router();
+  });
+  zone.querySelectorAll('[data-dep-lien]').forEach(a => a.onclick = () => { etat.depServ = a.dataset.depLien; });
+  zone.querySelectorAll('[data-act=appliquer-rot]').forEach(b => b.onclick = async () => {
+    let nb; if (await action(async () => { nb = await store.appliquerRotation(c.id, b.dataset.dep); })) { toast(nb ? `${nb} membre${nb > 1 ? 's' : ''} ajouté${nb > 1 ? 's' : ''} au programme.` : 'Le programme est déjà à jour.'); router(); }
+  });
+  zone.querySelector('#sel-dep')?.addEventListener('change', e => { if (e.target.value) { etat.depsOuverts.add(e.target.value); router(); } });
+  zone.querySelector('#sel-copie')?.addEventListener('change', async e => {
+    const src = e.target.value; if (!src) return;
+    if (!await confirmer('Copier le programme de ce culte (tes départements, serviteurs actifs) ? Les personnes déjà prévues ne sont pas dupliquées.')) { e.target.value = ''; return; }
+    let nb; if (await action(async () => { nb = await store.copierPlanning(c.id, src); })) { toast(`${nb} serviteur${nb > 1 ? 's' : ''} ajouté${nb > 1 ? 's' : ''}.`); router(); }
+  });
+  zone.querySelector('[data-act=imprimer-service]').onclick = () => { try { window.print(); } catch { toast('Impression indisponible ici.', 'err'); } };
+  zone.querySelector('[data-act=qr-pointage]').onclick = () => boite(`<div class="qr-affiche">
+      ${[['priere', 'Prière des serviteurs'], ['poste', 'Arrivée au poste']].map(([e, t]) => `<div class="qr-carte"><span class="script">${esc(libelleCulte(c, etat.types))}</span><h3>${t}</h3>
+        <div class="qr">${qrSvg(urlPointage(c, e))}</div><p>Scanne avec l’appareil photo de ton téléphone, puis touche ton nom.</p></div>`).join('')}</div>
+      <p class="aide">À imprimer et afficher : à la salle de prière (prière) et près des postes (arrivée). Valables uniquement pour ce culte, de 2h30 avant à 1h après. Les pointages faits ainsi restent « à confirmer » par le chef.</p>`,
+    { ok: 'Fermer', annuler: false, large: true }).then(() => {});
+  if (!etat.desabonner) etat.desabonner = store.abonner(c.id, () => { if (!document.querySelector('dialog[open], #contenu input:focus')) router(); });
+}
+
+async function vueServiteurs() {
+  const [geres, servs, rots] = await Promise.all([store.departementsGeres(), store.serviteurs(), store.rotations(), deps()]);
+  const mesDeps = triDeps(etat.deps.filter(d => geres.includes(d.id) && (!estEquipe() || visDep(d) !== 'masque' || servs.some(s => s.departement_id === d.id))));
+  if (!mesDeps.length) { vue.innerHTML = entete('Serviteurs', 'MES SERVITEURS') + '<div class="carte vide"><p>Aucun département ne t’est attribué. Demande au ministère des cultes de te l’attribuer.</p></div>'; return; }
+  const avecServ = mesDeps.filter(d => servs.some(s => s.departement_id === d.id));
+  if (!etat.depServ || !geres.includes(etat.depServ)) etat.depServ = (avecServ[0] ?? mesDeps[0]).id;
+  const dep = etat.deps.find(d => d.id === etat.depServ);
+  const rot = rots.find(r => r.departement_id === dep.id);
+  const ordreEq = e => rot?.equipes.indexOf(e) ?? -1;
+  const liste = servs.filter(s => s.departement_id === dep.id).sort((a, b) => rot ? (ordreEq(a.equipe) + 1 || 99) - (ordreEq(b.equipe) + 1 || 99) || a.nom.localeCompare(b.nom) : 0);
+  const champEq = s => rot
+    ? `<select data-champ-sv="equipe"><option value="">— Aucune —</option>${rot.equipes.map(e => `<option ${s.equipe === e ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select>`
+    : `<input data-champ-sv="equipe" value="${esc(s.equipe ?? '')}" maxlength="60" placeholder="Équipe">`;
+  const auj = isoDate(new Date());
+  const apercu = rot ? Array.from({ length: 6 }, (_, k) => { const d = dateLocale(auj); d.setDate(1); d.setMonth(d.getMonth() + k); return d; })
+    .map(d => `<tr><td>${['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'][d.getMonth()]} ${d.getFullYear()}</td>
+      <td><b>${esc(equipesDuMois(rot, isoDate(d)).join(' et '))}</b></td>
+      <td class="muet">${equipesDuMois(rot, isoDate(d)).map(e => `${liste.filter(s => s.equipe === e && s.actif).length} ${esc(e)}`).join(' · ')}</td></tr>`).join('') : '';
+  const moisDep = rot ? String(rot.mois_depart).slice(0, 7) : auj.slice(0, 7);
+  const carteRotation = `<details class="carte rotation" ${rot ? 'open' : ''}><summary><b>${rot ? `Rotation mensuelle : ${rot.par_mois} équipe${rot.par_mois > 1 ? 's' : ''} par mois` : 'Activer une rotation mensuelle des équipes'}</b>${rot && !rot.actif ? ' <span class="puce">en pause</span>' : ''}</summary>
+    ${rot ? `<table class="timing apercu"><thead><tr><th>Mois</th><th>Équipes de service</th><th>Membres actifs</th></tr></thead><tbody>${apercu}</tbody></table>
+      <p class="aide">Les équipes du mois sont ajoutées automatiquement au programme de chaque culte créé (dimanche et mercredi). Pour un culte déjà créé : bouton « Appliquer la rotation » dans son onglet Service.</p>` : ''}
+    <form id="f-rot" class="formulaire">
+      <label>Équipes, dans l’ordre de passage (une par ligne)<textarea name="eqs" rows="6" required>${esc(rot?.equipes.join('\n') ?? '')}</textarea></label>
+      <div class="deux"><label>Équipes de service par mois<input type="number" name="par" min="1" max="20" value="${rot?.par_mois ?? 2}" required></label>
+        <label>Mois où servent les premières de la liste<input type="month" name="mois" value="${moisDep}" required></label></div>
+      <label class="check"><input type="checkbox" name="actif" ${!rot || rot.actif ? 'checked' : ''}> Rotation active</label>
+      <button class="btn">Enregistrer la rotation</button></form></details>`;
+  vue.innerHTML = entete('Serviteurs', esc(dep.nom).toUpperCase(), `<button class="btn secondaire" data-act="badges">Imprimer les badges QR</button>`)
+    + (mesDeps.length > 1 ? `<label class="choix-dep">Département <select id="sel-dep-serv">${optionsDeps(mesDeps, dep.id, d => { const n = servs.filter(s => s.departement_id === d.id).length; return n ? ` (${n} serviteur${n > 1 ? 's' : ''})` : ''; })}</select></label>` : '')
+    + `<div class="carte">${liste.length ? `<table class="timing serv"><thead><tr><th>Nom</th><th>${rot ? 'Équipe' : 'Équipe (facultatif)'}</th><th>Téléphone</th><th>Actif</th><th>QR personnel</th><th></th></tr></thead><tbody>
+      ${liste.map(s => `<tr data-id="${s.id}" class="${s.actif ? '' : 'abs'}"><td><input data-champ-sv="nom" value="${esc(s.nom)}" maxlength="120" class="gras"></td><td>${champEq(s)}</td>
+        <td><input data-champ-sv="telephone" value="${esc(s.telephone ?? '')}" maxlength="40" placeholder="Téléphone"></td>
+        <td><label class="check"><input type="checkbox" data-champ-sv="actif" ${s.actif ? 'checked' : ''}> ${s.actif ? 'Actif' : 'Inactif'}</label></td>
+        <td><button class="lien" data-act="voir-qr">Voir le QR</button></td>
+        <td class="outils"><button class="x" data-act="suppr-sv" title="Supprimer">✕</button></td></tr>`).join('')}</tbody></table>`
+      : '<p class="muet">Aucun serviteur dans ce département pour l’instant.</p>'}</div>
+    <form id="f-sv" class="carte formulaire"><h3>Ajouter des serviteurs</h3>
+      <label>Un nom par ligne (tu peux coller une liste)<textarea name="noms" rows="5" required placeholder="Jean Tanoh&#10;Paul Kouamé&#10;Ruth Aka"></textarea></label>
+      ${rot ? `<label>Équipe de ces serviteurs<select name="eq"><option value="">— Aucune —</option>${rot.equipes.map(e => `<option>${esc(e)}</option>`).join('')}</select></label>` : ''}
+      <button class="btn">Ajouter à ${esc(dep.nom)}</button>
+      <p class="aide">Les serviteurs n’ont pas de compte. Chacun reçoit un QR personnel : imprime les badges ou envoie-lui son QR (bouton « Voir le QR »). Un serviteur qui ne sert plus : décoche « Actif » plutôt que de le supprimer, pour garder l’historique.</p></form>
+    ${carteRotation}
+    <div id="badges" class="badges">${liste.filter(s => s.actif).map(s => `<div class="badge"><div class="qr">${qrSvg(urlScan(s.code))}</div><b>${esc(s.nom)}</b><span>${esc(dep.nom)}${s.equipe ? ' · ' + esc(s.equipe) : ''}</span><small>Centre Hesed · Vases d’Honneur</small></div>`).join('')}</div>`;
+  vue.querySelector('#sel-dep-serv')?.addEventListener('change', e => { etat.depServ = e.target.value; router(); });
+  vue.querySelector('#f-rot').onsubmit = async e => {
+    e.preventDefault(); const f = e.target;
+    const equipes = [...new Set(f.eqs.value.split('\n').map(x => x.trim()).filter(Boolean))].map(x => x.slice(0, 60));
+    if (!equipes.length) return toast('Indique au moins une équipe.', 'err');
+    if (await action(() => store.enregistrerRotation({ departement_id: dep.id, equipes, par_mois: Math.max(1, +f.par.value || 1), mois_depart: f.mois.value + '-01', actif: f.actif.checked }), 'Rotation enregistrée.')) router();
+  };
+  vue.querySelectorAll('[data-champ-sv]').forEach(el => el.onchange = async () => {
+    const id = el.closest('tr').dataset.id; const ch = el.dataset.champSv;
+    const v = ch === 'actif' ? el.checked : (el.value.trim() || null);
+    if (ch === 'nom' && (!v || v.length < 2)) return toast('Le nom doit avoir au moins 2 lettres.', 'err');
+    if (await action(() => store.majServiteur(id, { [ch]: v })) && ch === 'actif') router();
+  });
+  vue.querySelectorAll('[data-act=suppr-sv]').forEach(b => b.onclick = async () => {
+    if (await confirmer('Supprimer ce serviteur et tout son historique de service ? (Pour une pause, décoche plutôt « Actif ».)', { danger: true, ok: 'Supprimer' })) { await action(() => store.supprimerServiteur(b.closest('tr').dataset.id), 'Serviteur supprimé.'); router(); }
+  });
+  vue.querySelectorAll('[data-act=voir-qr]').forEach(b => b.onclick = () => {
+    const s = liste.find(x => x.id === b.closest('tr').dataset.id);
+    boite(`<div class="badge seul"><div class="qr">${qrSvg(urlScan(s.code))}</div><b>${esc(s.nom)}</b><span>${esc(dep.nom)}</span></div>
+      <p class="aide">Le serviteur garde ce QR sur son téléphone (capture d’écran) ou sur son badge. Le chef ou la gestion le scanne à la prière, puis au poste.</p>`, { ok: 'Fermer', annuler: false });
+  });
+  vue.querySelector('[data-act=badges]').onclick = () => {
+    if (!liste.some(s => s.actif)) return toast('Aucun serviteur actif à imprimer.', 'err');
+    document.body.classList.add('impr-badges');
+    try { window.print(); } catch { toast('Impression indisponible ici.', 'err'); }
+    setTimeout(() => document.body.classList.remove('impr-badges'), 500);
+  };
+  vue.querySelector('#f-sv').onsubmit = async e => {
+    e.preventDefault();
+    const noms = [...new Set(e.target.noms.value.split('\n').map(x => x.trim()).filter(x => x.length >= 2))].filter(n => !liste.some(s => s.nom.toLowerCase() === n.toLowerCase()));
+    if (!noms.length) return toast('Aucun nouveau nom à ajouter.', 'err');
+    const equipeLot = e.target.eq?.value || null;
+    if (await action(() => store.ajouterServiteurs(noms.map(nom => ({ departement_id: dep.id, nom: nom.slice(0, 120), equipe: equipeLot }))), `${noms.length} serviteur${noms.length > 1 ? 's' : ''} ajouté${noms.length > 1 ? 's' : ''}.`)) router();
+  };
+}
+
+async function vueScan(code) {
+  if (!voitService()) { vue.innerHTML = `<div class="carte vide"><h2>QR personnel</h2><p>Seuls la gestion du culte et les chefs de département peuvent pointer un serviteur.</p></div>`; return; }
+  let info;
+  try { info = await store.scanInfos(code); } catch (e) {
+    vue.innerHTML = `<div class="carte etroite vide"><span class="tag">Scan</span><h2>Pointage impossible</h2><p>${esc(e.message)}</p><a class="btn secondaire" href="#/">Retour</a></div>`; return;
+  }
+  const etape = (cle, titre) => {
+    const t = info[cle + '_le'];
+    return t ? `<div class="scan-fait">✓ ${titre} · ${heureCourte(t)}</div>` : `<button class="btn gros" data-act="scan" data-etape="${cle}" ${info.culte_id ? '' : 'disabled'}>${titre}</button>`;
+  };
+  vue.innerHTML = `<div class="carte etroite scan">
+    <span class="tag">${esc(info.departement)}</span>
+    <h1>${esc(info.nom)}</h1>
+    ${info.culte_id ? `<p class="lead">${esc(info.culte_libelle)} — ${info.affectation_id
+      ? `au programme${info.poste ? ` · <b>${esc(info.poste)}</b>` : ''}${info.type !== 'service' ? ` (${TYPES_SERVICE[info.type].toLowerCase()})` : ''}`
+      : '<b>pas prévu</b> : il sera ajouté en renfort'}</p>`
+      : '<p class="lead">Aucun culte en cours. Le pointage ouvre 2h30 avant le début du culte.</p>'}
+    <div class="scan-boutons">${etape('priere', 'Présent à la prière')}${etape('poste', 'Arrivé au poste')}</div>
+    <p class="aide">Pour le serviteur suivant, scanne son QR avec l’appareil photo du téléphone.</p></div>`;
+  vue.querySelectorAll('[data-act=scan]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    if (await action(() => store.scanPointer(code, b.dataset.etape), `${info.nom} : c’est noté.`)) router(); else b.disabled = false;
+  });
+}
+
+async function vuePointer(culteId, etape, jeton) {
+  const titre = etape === 'poste' ? 'ARRIVÉE AU POSTE' : 'PRIÈRE DES SERVITEURS';
+  const info = await store.pointagePublicCulte(culteId, jeton).catch(() => null);
+  if (!info || !['priere', 'poste'].includes(etape)) { vue.innerHTML = `<div class="carte etroite vide"><h2>QR de pointage invalide</h2><p>Demande à ton chef de département de te pointer.</p></div>`; return; }
+  const tete = entete(`${info.libelle} · ${dateFr(info.date_culte)}`, titre);
+  if (!info.ouvert) { vue.innerHTML = `<div class="carte etroite">${tete}<p>Le pointage de ce culte est fermé. Il ouvre 2h30 avant le début du culte (${hFr(info.heure_debut)}) et ferme 1h après la fin.</p></div>`; return; }
+  let liste;
+  try { liste = await store.pointagePublicListe(culteId, jeton); } catch (e) { vue.innerHTML = `<div class="carte etroite">${tete}<p>${esc(e.message)}</p></div>`; return; }
+  const cle = etape === 'poste' ? 'au_poste' : 'priere';
+  const groupes = {}; liste.forEach(x => { (groupes[x.departement] ??= []).push(x); });
+  vue.innerHTML = `<div class="carte etroite pointer">${tete}
+    <p class="intro">Touche ton nom pour signaler ${etape === 'poste' ? 'ton arrivée à ton poste' : 'ta présence à la prière'}. Ton chef confirmera.</p>
+    <input id="cherche" type="search" placeholder="Rechercher mon nom…" autocomplete="off">
+    ${Object.entries(groupes).map(([d, l]) => `<div class="groupe" data-groupe><h3>${esc(d)}</h3>${l.map(x => `<button class="nom-pointe ${x[cle] ? 'fait' : ''}" data-id="${x.affectation_id}" data-nom="${esc(x.nom)}" ${x[cle] ? 'disabled' : ''}>
+      <span>${esc(x.nom)}${x.poste ? ` <small>· ${esc(x.poste)}</small>` : ''}</span><b>${x[cle] ? '✓' : ''}</b></button>`).join('')}</div>`).join('')
+      || '<p class="muet">Personne n’est au programme de ce culte.</p>'}
+    <p class="aide">Ton nom n’y est pas ? Va voir ton chef de département.</p></div>`;
+  const ch = vue.querySelector('#cherche');
+  ch.oninput = () => {
+    const q = ch.value.trim().toLowerCase();
+    vue.querySelectorAll('.nom-pointe').forEach(b => { b.hidden = q && !b.dataset.nom.toLowerCase().includes(q); });
+    vue.querySelectorAll('[data-groupe]').forEach(g => { g.hidden = ![...g.querySelectorAll('.nom-pointe')].some(b => !b.hidden); });
+  };
+  vue.querySelectorAll('.nom-pointe').forEach(b => b.onclick = async () => {
+    if (!await confirmer(`Je suis ${b.dataset.nom} ?`, { ok: 'Oui, c’est moi' })) return;
+    if (await action(() => store.pointagePublic(culteId, jeton, b.dataset.id, etape), `Merci ${b.dataset.nom.split(' ')[0]}, c’est noté.`)) router();
+  });
+}
+
+// ---------------------------------------------------------------- programme du mois (grille serviteurs × cultes)
+const MOIS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const JOURS_COURTS = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
+function moisParDefaut() { const d = new Date(); if (d.getDate() >= 15) d.setMonth(d.getMonth() + 1, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
+function decalerMois(m, k) { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
+function libMois(m) { const [y, mo] = m.split('-').map(Number); return `${MOIS_FR[mo - 1]} ${y}`; }
+const courtCulte = c => c.type_code === 'dim1' ? '1er culte' : c.type_code === 'dim2' ? '2e culte' : c.type_code === 'mercredi' ? 'Mercredi' : (c.titre || 'Spécial');
+
+async function preparerMoisDialogue(defaut = moisParDefaut()) {
+  const m = await boite(`<p>Créer d’un coup les cultes ordinaires du mois : les 2 cultes de chaque dimanche et le culte de chaque mercredi.
+      Les cultes déjà créés ne sont pas dupliqués ; les cultes spéciaux restent à créer à la main.</p>
+    <label class="champ-mois">Mois<input type="month" name="mois" value="${defaut}" required></label>`,
+    { ok: 'Préparer le mois', lire: d => d.querySelector('[name=mois]').value });
+  if (!m) return;
+  let n; if (await action(async () => { n = await store.preparerMois(m + '-01'); })) {
+    toast(n ? `${n} culte${n > 1 ? 's' : ''} créé${n > 1 ? 's' : ''} pour ${libMois(m)}.` : `Les cultes de ${libMois(m)} existent déjà.`);
+    location.hash = `#/programme/${m}`; router();
+  }
+}
+
+async function vueProgramme(moisParam) {
+  const mois = /^\d{4}-\d{2}$/.test(moisParam ?? '') ? moisParam : moisParDefaut();
+  const [y, mo] = mois.split('-').map(Number);
+  const debut = `${mois}-01`, fin = isoDate(new Date(y, mo, 0));
+  const [cultesTous, geres, servs, rots] = await Promise.all([store.cultesEntre(debut, fin), store.departementsGeres(), store.serviteurs(), store.rotations(), deps()]);
+  const cultes = cultesTous.filter(c => c.statut !== 'annule');
+  let aff = await store.affectationsDe(cultes.map(c => c.id));
+  const equipe = estEquipe();
+  const mesDeps = triDeps(etat.deps.filter(d => geres.includes(d.id) && (!equipe || visDep(d) !== 'masque' || servs.some(s => s.departement_id === d.id))));
+  const depsAvecServ = mesDeps.filter(d => servs.some(s => s.departement_id === d.id && s.actif));
+  if (!etat.depServ || !geres.includes(etat.depServ)) etat.depServ = (depsAvecServ[0] ?? mesDeps[0])?.id;
+  const dep = etat.deps.find(d => d.id === etat.depServ);
+  const nav = `<div class="mois-nav"><a class="btn petit secondaire" href="#/programme/${decalerMois(mois, -1)}">← ${esc(libMois(decalerMois(mois, -1)))}</a>
+    <a class="btn petit secondaire" href="#/programme/${decalerMois(mois, 1)}">${esc(libMois(decalerMois(mois, 1)))} →</a></div>`;
+  const tete = entete('Programme du mois', esc(libMois(mois)).toUpperCase(), equipe ? `<button class="btn" data-act="preparer-mois">Préparer le mois</button>` : '') + nav;
+  if (!cultes.length) {
+    vue.innerHTML = tete + `<div class="carte vide"><p>Aucun culte n’est encore créé pour ${esc(libMois(mois))}.</p>
+      ${equipe ? '<p><button class="btn" data-act="preparer-mois">Préparer le mois</button></p>' : '<p>La gestion du culte doit d’abord « Préparer le mois ».</p>'}</div>`;
+    vue.querySelectorAll('[data-act=preparer-mois]').forEach(b => b.onclick = () => preparerMoisDialogue(mois));
+    return;
+  }
+  // Suivi (gestion) : départements qui ont des serviteurs actifs
+  const suivi = equipe ? (() => {
+    const lignes = triDeps(etat.deps.filter(d => visDep(d) === 'vedette' || (visDep(d) !== 'masque' && servs.some(s => s.departement_id === d.id && s.actif)))).map(d => {
+      const couverts = cultes.filter(c => aff.some(a => a.culte_id === c.id && a.departement_id === d.id)).length;
+      const sansServ = !servs.some(s => s.departement_id === d.id && s.actif);
+      const etatTxt = sansServ ? ['', 'Aucun serviteur saisi'] : couverts === cultes.length ? ['ok', 'Complet'] : couverts ? ['or', 'Partiel'] : ['alerte', 'À faire'];
+      return `<tr data-dep="${d.id}" class="${d.id === dep?.id ? 'choisi' : ''}"><td><b>${etoile(d)}${esc(d.nom)}</b></td><td>${couverts} / ${cultes.length} cultes</td>
+        <td><span class="puce ${etatTxt[0]}">${etatTxt[1]}</span></td><td><button class="lien" data-act="voir-dep">Ouvrir</button></td></tr>`;
+    }).join('');
+    return lignes ? `<details class="carte suivi" open><summary><b>Suivi des départements</b> <span class="muet">— programme rempli pour combien de cultes du mois</span></summary>
+      <table class="timing"><thead><tr><th>Département</th><th>Cultes couverts</th><th>État</th><th></th></tr></thead><tbody>${lignes}</tbody></table></details>` : '';
+  })() : '';
+  if (!dep) { vue.innerHTML = tete + suivi + `<div class="carte vide"><p>Aucun département ne t’est attribué.</p></div>`; return; }
+  const rot = rots.find(r => r.departement_id === dep.id && r.actif);
+  const ordreEq = e => rot?.equipes.indexOf(e) ?? -1;
+  const membres = servs.filter(s => s.departement_id === dep.id && s.actif)
+    .sort((a, b) => (ordreEq(a.equipe) + 1 || 99) - (ordreEq(b.equipe) + 1 || 99) || a.nom.localeCompare(b.nom));
+  const a_ = (cid, sid) => aff.find(a => a.culte_id === cid && a.serviteur_id === sid);
+  const nbCol = cid => aff.filter(a => a.culte_id === cid && a.departement_id === dep.id && a.type !== 'reserve').length;
+  const enTete = cultes.map(c => { const d = dateLocale(c.date_culte);
+    return `<th class="col-culte ${c.type_code === 'special' ? 'special' : ''}"><a href="#/culte/${c.id}/service">${JOURS_COURTS[d.getDay()]} ${d.getDate()}<small>${esc(courtCulte(c))}</small></a></th>`; }).join('');
+  vue.innerHTML = tete + suivi + `
+    <div class="barre-outils">
+      ${mesDeps.length > 1 ? `<label class="choix-dep">Département <select id="sel-dep-prog">${optionsDeps(mesDeps, dep.id)}</select></label>` : `<b class="dep-titre">${esc(dep.nom)}</b>`}
+      <span class="sep"></span>
+      <button class="btn petit secondaire" data-act="repliquer">Même programme que le 1er culte de chaque type</button>
+    </div>
+    ${rot ? `<p class="aide">Rotation : ${esc(rot.equipes.length)} équipes, ${rot.par_mois} par mois. Ce mois-ci : <b>${esc(equipesDuMois(rot, debut).join(' et '))}</b> (déjà placées automatiquement).</p>` : ''}
+    <p class="aide">Coche qui sert à quel culte. Les postes, la réserve et le pointage se règlent dans l’onglet Service de chaque culte (clic sur la date).</p>
+    ${membres.length ? `<div class="scroll grille-mois"><table class="timing mois"><thead><tr><th class="col-nom">Serviteur</th>${enTete}<th>Total</th></tr></thead><tbody>
+      ${membres.map(s => `<tr data-sv="${s.id}"><td class="col-nom"><b>${esc(s.nom)}</b>${s.equipe ? ` <span class="puce">${esc(s.equipe)}</span>` : ''}</td>
+        ${cultes.map(c => { const x = a_(c.id, s.id); return `<td class="case"><input type="checkbox" data-c="${c.id}" ${x ? 'checked' : ''} ${x && (x.priere_le || x.poste_le) ? 'disabled title="Déjà pointé"' : ''} aria-label="${esc(s.nom)} — ${esc(courtCulte(c))} ${c.date_culte}"></td>`; }).join('')}
+        <td class="tot" data-tot="${s.id}">${cultes.filter(c => a_(c.id, s.id)).length}</td></tr>`).join('')}
+      </tbody><tfoot><tr><td class="col-nom">Au programme</td>${cultes.map(c => `<td class="tot" data-col="${c.id}">${nbCol(c.id)}</td>`).join('')}<td></td></tr></tfoot></table></div>`
+      : `<div class="carte vide"><p>Aucun serviteur actif dans ${esc(dep.nom)}. <a href="#/serviteurs">Ajouter des serviteurs</a></p></div>`}`;
+
+  vue.querySelectorAll('[data-act=preparer-mois]').forEach(b => b.onclick = () => preparerMoisDialogue(mois));
+  vue.querySelector('#sel-dep-prog')?.addEventListener('change', e => { etat.depServ = e.target.value; router(); });
+  vue.querySelectorAll('[data-act=voir-dep]').forEach(b => b.onclick = () => { etat.depServ = b.closest('tr').dataset.dep; router(); });
+  vue.querySelectorAll('.case input').forEach(cb => cb.onchange = async () => {
+    const sid = cb.closest('tr').dataset.sv, cid = cb.dataset.c; cb.disabled = true;
+    const ok = cb.checked
+      ? await action(() => store.ajouterAffectation({ culte_id: cid, serviteur_id: sid, type: 'service' }))
+      : await action(() => store.supprimerAffectation(a_(cid, sid).id));
+    if (!ok) { cb.checked = !cb.checked; cb.disabled = false; return; }
+    aff = await store.affectationsDe(cultes.map(c => c.id));
+    cb.disabled = false;
+    vue.querySelector(`[data-tot="${sid}"]`).textContent = cultes.filter(c => a_(c.id, sid)).length;
+    vue.querySelector(`[data-col="${cid}"]`).textContent = nbCol(cid);
+  });
+  vue.querySelector('[data-act=repliquer]')?.addEventListener('click', async () => {
+    const parType = {}; cultes.forEach(c => { if (c.type_code !== 'special') (parType[c.type_code] ??= []).push(c); });
+    const paires = Object.values(parType).flatMap(l => l.slice(1).map(c => [c.id, l[0].id]));
+    if (!paires.length) return toast('Un seul culte de chaque type ce mois-ci : rien à recopier.', 'err');
+    if (!await confirmer(`Recopier le programme de ${dep.nom} du premier 1er culte, du premier 2e culte et du premier mercredi sur les autres cultes du même type ? Personne n’est retiré.`)) return;
+    let total = 0;
+    if (await action(async () => { for (const [dest, src] of paires) total += await store.copierPlanning(dest, src, dep.id); })) { toast(`${total} ajout${total > 1 ? 's' : ''} au programme.`); router(); }
   });
 }
 
@@ -807,6 +1207,7 @@ document.addEventListener('click', async e => {
   if (a === 'demo-reset') { store.reinitialiserDemo(); toast('Démo réinitialisée.'); router(); }
   if (a === 'demo-gestion') { store.choisirRole('gestion'); location.hash = '#/'; }
   if (a === 'edit-culte') { const f = document.getElementById('f-culte'); f.hidden = !f.hidden; }
+  if (a === 'preparer-mois' && !b.closest('#vue .mois-nav, #vue .vide') && location.hash.indexOf('#/programme') !== 0) preparerMoisDialogue();
   if (a === 'ajout-dimanche') { const f = document.getElementById('f-dim'); f.hidden = !f.hidden; }
   if (a === 'recharger') { e.preventDefault(); router(); }
 });

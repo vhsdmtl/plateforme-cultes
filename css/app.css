@@ -222,7 +222,7 @@ table.timing { width: 100%; border-collapse: collapse; background: var(--papier)
   .timing.edit td:nth-child(4) { grid-column: 2; grid-row: 2; }
   .timing.edit td.outils { grid-column: 1 / 3; grid-row: 3; width: auto; }
   .bandeau-demo { font-size: 12px; padding: 6px 12px; }
-  .timing:not(.edit) td:nth-child(4), .timing:not(.edit) th:nth-child(4) { display: none; }
+  .timing:not(.edit):not(.service):not(.serv) td:nth-child(4), .timing:not(.edit):not(.service):not(.serv) th:nth-child(4) { display: none; }
   .ecran { padding: 20px 14px; }
 }
 
@@ -257,9 +257,9 @@ dialog.boite textarea { margin-bottom: 14px; }
 .impression { display: none; }
 
 @media print {
-  #contenu > *:not(.impression) { display: none !important; }
-  .page-head, .infos { display: none !important; }
-  .impression { display: block; font-size: 11.5pt; color: #000; }
+  body.impr-conducteur #contenu > *:not(.impression) { display: none !important; }
+  body.impr-conducteur .page-head, body.impr-conducteur .infos { display: none !important; }
+  body.impr-conducteur .impression { display: block; font-size: 11.5pt; color: #000; }
   .toast, dialog { display: none !important; }
   .imp-tete { text-align: center; margin-bottom: 10px; }
   .imp-tete b { font-size: 9pt; letter-spacing: 1px; color: var(--olive); }
@@ -277,3 +277,115 @@ dialog.boite textarea { margin-bottom: 14px; }
   .imp-valid div { border-bottom: 1.5px solid #000; padding-bottom: 18px; }
   .imp-valid small { display: block; font-weight: 800; font-size: 8pt; text-transform: uppercase; }
 }
+
+/* ---------- phase 2 : programme de service et présences */
+.dep-service { background: var(--papier); border: 1.5px solid var(--trait); border-radius: var(--rayon); padding: 14px 16px; margin-bottom: 14px; }
+.dep-service header { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; border-bottom: 2px solid var(--or); padding-bottom: 6px; margin-bottom: 8px; }
+.dep-service h3 { margin: 0; color: var(--vert); font-size: 17px; }
+.dep-service header .muet { font-size: 12.5px; }
+table.service { border: 0; }
+.service td { padding: 6px; vertical-align: middle; }
+.service td.nom { min-width: 160px; }
+.service input, .service select, .serv input { padding: 6px 8px; font-size: 13.5px; }
+.service td.p { width: 96px; }
+tr.abs td { opacity: .5; }
+.pointe { width: 88px; min-height: 36px; border-radius: 10px; border: 1.5px dashed var(--vert); background: #fff; color: var(--vert); font: 700 12.5px Montserrat, sans-serif; cursor: pointer; }
+.pointe.fait { border-style: solid; background: var(--vert); color: #fff; }
+.pointe.fait.auto { background: var(--or); border-color: var(--or); color: var(--vert); }
+.ligne-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.ligne-form select, .ligne-form input { width: auto; font-size: 13.5px; padding: 7px 10px; }
+.chef-deps { font-size: 12.5px; margin-top: 4px; color: var(--muet); }
+.choix-deps { max-height: 52vh; overflow: auto; display: grid; gap: 10px; margin-bottom: 14px; }
+.choix-deps .check { display: flex; gap: 8px; align-items: center; font-size: 13.5px; font-weight: 500; color: var(--encre); padding: 2px 0; }
+.choix-dep { display: inline-flex; gap: 10px; align-items: center; font-weight: 700; color: var(--vert); margin-bottom: 12px; }
+.choix-dep select { width: auto; }
+dialog.boite.large { max-width: min(860px, 94vw); }
+.qr-affiche { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 10px; }
+.qr-carte { border: 2px solid var(--vert); border-radius: 16px; padding: 14px; text-align: center; }
+.qr-carte .script { color: var(--olive); font-size: 20px; }
+.qr-carte h3 { margin: 2px 0 8px; color: var(--vert); }
+.qr-carte p { font-size: 12.5px; margin: 6px 0 0; }
+.qr svg { width: 100%; max-width: 240px; height: auto; display: block; margin: 0 auto; }
+.badges { display: none; }
+.badge { border: 2px solid var(--vert); border-radius: 14px; padding: 12px; text-align: center; display: flex; flex-direction: column; gap: 2px; break-inside: avoid; }
+.badge .qr svg { max-width: 150px; }
+.badge b { color: var(--vert); font-size: 15px; }
+.badge span { font-size: 12px; color: var(--olive); font-weight: 700; }
+.badge small { font-size: 9px; color: var(--muet); letter-spacing: .5px; }
+.badge.seul { max-width: 280px; margin: 0 auto 12px; }
+.badge.seul .qr svg { max-width: 220px; }
+.serv .check { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.scan { text-align: center; }
+.scan h1 { font-size: clamp(30px, 8vw, 44px); margin: 8px 0; }
+.scan .tag { margin: 0 auto; }
+.scan-boutons { display: grid; gap: 12px; margin: 18px 0; }
+.scan-fait { background: var(--vert-clair); color: var(--vert); font-weight: 800; border-radius: 30px; padding: 16px; font-size: 17px; }
+.pointer #cherche { margin: 6px 0 12px; }
+.groupe h3 { margin: 14px 0 6px; font-size: 13px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--olive); }
+.nom-pointe { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 52px; margin-bottom: 8px; padding: 10px 16px; border: 2px solid var(--vert); border-radius: 14px; background: #fff; color: var(--encre); font: 600 16px Montserrat, sans-serif; cursor: pointer; text-align: left; }
+.nom-pointe small { color: var(--muet); font-weight: 500; }
+.nom-pointe.fait { background: var(--vert-clair); border-color: var(--vert-clair); color: var(--vert); cursor: default; }
+.nom-pointe b { color: var(--vert); font-size: 20px; }
+
+@media (max-width: 640px) {
+  .service thead { display: none; }
+  .service tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; border-bottom: 2px solid var(--trait); padding: 8px 0; }
+  .service td { border: 0; padding: 2px; }
+  .service td.nom { grid-column: 1 / 3; }
+  .service td:nth-child(2) { grid-column: 1 / 3; }
+  .service td.p { width: auto; } .pointe { width: 100%; min-height: 44px; }
+  .service td.outils { grid-column: 1 / 3; text-align: right; width: auto; }
+  .serv thead { display: none; }
+  .serv tr { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; border-bottom: 2px solid var(--trait); padding: 6px 0; }
+  .serv td:first-child { grid-column: 1 / 3; }
+  .serv td.outils { text-align: right; width: auto; }
+  .serv td { border: 0; }
+  .qr-affiche { grid-template-columns: 1fr; }
+}
+@media print {
+  body.impr-badges main > *:not(#badges) { display: none !important; }
+  body.impr-badges .badges { display: grid !important; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  body:not(.impr-badges) #contenu .dep-service { break-inside: avoid; }
+  body:not(.impr-badges) .ligne-form, body:not(.impr-badges) .outils { display: none !important; }
+}
+@media (max-width: 640px) {
+  .onglets { overflow-x: auto; }
+  .onglets a, .onglets button { padding: 10px 10px; font-size: 13px; white-space: nowrap; }
+}
+
+/* ---------- rotation mensuelle des équipes (tribus) */
+.rotation-bande { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--or-clair); border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; font-size: 13.5px; }
+.rotation-bande b { color: var(--vert); }
+details.rotation summary { cursor: pointer; color: var(--vert); font-size: 15px; }
+details.rotation[open] summary { margin-bottom: 12px; }
+table.apercu { margin-bottom: 10px; }
+.apercu td { font-size: 13.5px; }
+
+/* ---------- programme du mois */
+.mois-nav { display: flex; justify-content: space-between; gap: 8px; margin: -6px 0 14px; }
+.scroll { overflow-x: auto; }
+.grille-mois { background: var(--papier); border: 1.5px solid var(--trait); border-radius: var(--rayon); }
+table.mois { border: 0; border-radius: 0; min-width: 100%; width: max-content; }
+.mois th, .mois td { text-align: center; padding: 6px 8px; }
+.mois .col-nom { text-align: left; position: sticky; left: 0; background: var(--papier); z-index: 1; min-width: 190px; border-right: 1.5px solid var(--trait); }
+.mois thead .col-nom { background: var(--papier); }
+.mois th.col-culte a { color: var(--vert); text-decoration: none; display: block; font-size: 12px; line-height: 1.2; white-space: nowrap; }
+.mois th.col-culte small { display: block; font-size: 10.5px; color: var(--muet); font-weight: 600; text-transform: none; letter-spacing: 0; }
+.mois th.special a { color: var(--rouge); }
+.mois td.case input { width: 22px; height: 22px; accent-color: var(--vert); cursor: pointer; }
+.mois td.tot { font-weight: 800; color: var(--olive); }
+.mois tfoot td { border-top: 2px solid var(--vert); }
+.suivi summary { cursor: pointer; color: var(--vert); margin-bottom: 10px; }
+.suivi tr.choisi td { background: var(--or-clair); }
+.dep-titre { color: var(--vert); font-size: 16px; }
+.champ-mois { display: flex; flex-direction: column; gap: 6px; font-weight: 700; color: var(--vert); margin-bottom: 14px; }
+@media (max-width: 640px) { .mois .col-nom { min-width: 130px; } .mois-nav .btn { font-size: 11.5px; } }
+
+/* ---------- départements de service : vedette / masqué */
+.deps-service summary { cursor: pointer; color: var(--vert); }
+.deps-service[open] summary { margin-bottom: 10px; }
+.deps-service select { width: auto; font-size: 13px; padding: 5px 8px; }
+tr.vis-masque td { opacity: .5; }
+tr.vis-vedette td b { color: var(--vert); }
+.choix-deps fieldset.vedette { border-color: var(--or); background: var(--or-clair); }
+.choix-deps details summary { cursor: pointer; font-weight: 700; color: var(--muet); padding: 6px 2px; }

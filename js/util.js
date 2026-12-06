@@ -85,3 +85,12 @@ export function libelleCulte(c, types) {
 export function uuid() {
   return crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now();
 }
+
+// Rotation mensuelle : équipes de service d'une rotation pour une date "AAAA-MM-JJ"
+export function equipesDuMois(rot, dateIso) {
+  if (!rot || !rot.actif || !rot.equipes?.length) return [];
+  const n = rot.equipes.length, groupes = Math.ceil(n / rot.par_mois);
+  const [y, m] = dateIso.split('-').map(Number), [y0, m0] = String(rot.mois_depart).split('-').map(Number);
+  const k = ((((y * 12 + m) - (y0 * 12 + m0)) % groupes) + groupes) % groupes;
+  return rot.equipes.slice(k * rot.par_mois, Math.min(k * rot.par_mois + rot.par_mois, n));
+}
