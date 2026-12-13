@@ -16,19 +16,19 @@ const store = cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY
 
 const ROLES = {
   en_attente: 'En attente', admin: 'Administrateur (ministère du culte)', gestion: 'Gestion du culte',
-  communication: 'Communication', chef_departement: 'Chef de département', lecteur: 'Lecteur (pasteur, dirigeant…)',
+  communication: 'Communication', chef_departement: 'Chef de département (service seulement)', lecteur: 'Lecteur (pasteur, dirigeant…)',
 };
 const SUPPORTS = { aucun: 'Aucun support', attendu: 'Support attendu', recu: 'Support reçu', valide: 'Support validé', refuse: 'Support refusé' };
 const STATUTS = { soumise: 'À valider', validee: 'Validée', refusee: 'Refusée' };
 
-const etat = { profil: null, types: [], deps: [], desabonner: null, minuterie: null, rendu: 0, depsOuverts: new Set(), depServ: null };
+const etat = { mesDeps: [], profil: null, types: [], deps: [], desabonner: null, minuterie: null, rendu: 0, depsOuverts: new Set(), depServ: null };
 const vue = document.getElementById('vue');
 
 const role = () => etat.profil?.role;
 const estEquipe = () => ['admin', 'gestion'].includes(role());
 const voitAnnonces = () => ['admin', 'gestion', 'communication'].includes(role());
 const estMembre = () => !!role() && role() !== 'en_attente';
-const estChef = () => role() === 'chef_departement';
+const estChef = () => estMembre() && etat.mesDeps.length > 0;  // chef = a des départements, quel que soit son rôle
 const voitService = () => estEquipe() || estChef();
 const baseUrl = () => location.href.split('#')[0];
 async function deps() { if (!etat.deps.length) etat.deps = await store.departements(); return etat.deps; }
@@ -115,7 +115,7 @@ function barre() {
   const ici = location.hash || '#/';
   nav.innerHTML = liens.map(([h, l]) => `<a href="${h}" class="${ici === h || (h === '#/' && ici.startsWith('#/culte')) || (h === '#/programme' && ici.startsWith('#/programme')) ? 'actif' : ''}">${l}</a>`).join('')
     + (etat.profil
-      ? `<span class="moi" title="${esc(etat.profil.email)}">${esc(etat.profil.nom || etat.profil.email)}</span><button class="lien" data-act="deconnexion">Déconnexion</button>`
+      ? `<button class="moi lien" data-act="mon-mdp" title="${esc(etat.profil.email)} — changer mon mot de passe">${esc(etat.profil.nom || etat.profil.email)}</button><button class="lien" data-act="deconnexion">Déconnexion</button>`
       : `<a href="#/connexion" class="${ici === '#/connexion' ? 'actif' : ''}">Connexion</a>`);
 
   const demo = document.getElementById('demo');
@@ -132,6 +132,7 @@ async function router() {
   nettoyer();
   const n = ++etat.rendu;
   etat.profil = await store.monProfil().catch(() => null);
+  etat.mesDeps = estMembre() ? await store.departementsGeres().catch(() => []) : [];
   if (!etat.types.length) etat.types = await store.types().catch(() => []);
   if (n !== etat.rendu) return;
   barre();
@@ -194,7 +195,7 @@ function vueConnexion() {
       <label>Courriel<input name="email" type="email" required autocomplete="email"></label>
       <label>Mot de passe<input name="mdp" type="password" required autocomplete="current-password"></label>
       <button class="btn">Se connecter</button>
-      <p class="aide">Mot de passe oublié ? Demande à un administrateur de le réinitialiser.</p>
+      <p class="aide"><b>Mot de passe oublié ?</b> Écris au ministère des cultes (${esc(cfg.CONTACT_GESTION)}) : un administrateur te donnera un mot de passe temporaire. Tu pourras ensuite le changer en cliquant sur ton nom, en haut à droite.</p>
     </form>
     <form id="f-ins" class="formulaire" hidden>
       <label>Nom complet<input name="nom" required minlength="2"></label>
@@ -222,6 +223,31 @@ function vueConnexion() {
 }
 
 // ---------------------------------------------------------------- dépôt d'annonce (public)
+const plusJours = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return isoDate(d); };
+const nouvelId = () => crypto.randomUUID ? crypto.randomUUID()
+  : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, ch => (ch ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> ch / 4).toString(16));
+const jourCourt = iso => new Date(iso + 'T12:00:00').toLocaleDateString('fr-CA', { weekday: 'long', day: 'numeric', month: 'long' });
+// Une annonce vaut pour la semaine de culte : 1er et 2e culte du dimanche + mercredi suivant.
+// Les cultes spéciaux (et un mercredi dont le dimanche est fermé) restent au choix, un par un.
+function optionsDepot(ouverts) {
+  const DIM = ['dim1', 'dim2']; const pris = new Set(); const opts = [];
+  const dimanches = [...new Set(ouverts.filter(c => DIM.includes(c.type_code)).map(c => c.date_culte))];
+  for (const d of dimanches) {
+    const membres = ouverts.filter(c => c.date_culte === d && DIM.includes(c.type_code));
+    const mer = ouverts.find(c => c.type_code === 'mercredi' && c.date_culte === plusJours(d, 3));
+    if (mer) membres.push(mer);
+    membres.forEach(c => pris.add(c.id));
+    const noms = membres.map(c => c.type_code === 'dim1' ? '1er culte' : c.type_code === 'dim2' ? '2e culte' : 'culte du ' + jourCourt(c.date_culte));
+    if (!mer) noms.push('culte du ' + jourCourt(plusJours(d, 3)) + ' (dès sa création)');
+    opts.push({ semaine: true, ids: membres.map(c => c.id), tri: d, titre: `Semaine du dimanche ${jourCourt(d).replace(/^dimanche /, '')}`,
+      detail: noms.join(', ').replace(/, ([^,]*)$/, ' et $1'), cloture: membres.map(c => c.annonces_cloture).sort()[0] });
+  }
+  ouverts.filter(c => !pris.has(c.id)).forEach(c => opts.push({ semaine: false, ids: [c.id], tri: c.date_culte,
+    titre: c.type_code === 'mercredi' ? `Mercredi ${jourCourt(c.date_culte).replace(/^mercredi /, '')} seulement` : `${c.libelle} — ${dateFr(c.date_culte)}`,
+    detail: `${c.libelle} à ${hFr(c.heure_debut)}`, cloture: c.annonces_cloture }));
+  return opts.sort((a, b) => a.tri.localeCompare(b.tri));
+}
+
 async function vueDepot() {
   const [ouverts, deps] = await Promise.all([store.cultesOuverts(), store.departements()]);
   if (!ouverts.length) {
@@ -234,13 +260,15 @@ async function vueDepot() {
   }
   const parMin = {};
   deps.forEach(d => { (parMin[d.ministere] ??= []).push(d); });
+  const opts = optionsDepot(ouverts);
   vue.innerHTML = `<div class="carte etroite">${entete('Annonces', 'DÉPOSER UNE ANNONCE')}
   <p class="intro">Seules les annonces inscrites au timing passent au culte. Rédige ton annonce telle qu’elle sera lue.</p>
   <form id="f-depot" class="formulaire">
     <fieldset><legend>Pour quel(s) culte(s) ?</legend>
-      ${ouverts.map(c => `<label class="choix"><input type="checkbox" name="culte" value="${esc(c.id)}">
-        <span><b>${esc(c.libelle)}</b> — ${dateFr(c.date_culte)} à ${hFr(c.heure_debut)}<br><small>Dépôt possible jusqu’au ${quandFr(c.annonces_cloture)}</small></span></label>`).join('')}
+      ${opts.map((o, k) => `<label class="choix"><input type="checkbox" name="culte" value="${k}">
+        <span><b>${esc(o.titre)}</b><br>${esc(o.detail)}<br><small>Dépôt possible jusqu’au ${quandFr(o.cloture)}</small></span></label>`).join('')}
     </fieldset>
+    <p class="aide">Une annonce de la semaine est lue aux deux cultes du dimanche et au culte du mercredi suivant.</p>
     <label>Département ou ministère
       <select name="dep" required><option value="">— Choisir —</option>
         ${Object.entries(parMin).map(([m, l]) => `<optgroup label="${esc(m)}">${l.map(d => `<option>${esc(d.nom)}</option>`).join('')}</optgroup>`).join('')}
@@ -264,8 +292,8 @@ async function vueDepot() {
   f.texte.oninput = () => { vue.querySelector('#cpt').textContent = `${f.texte.value.length} / 3000`; };
   f.onsubmit = async e => {
     e.preventDefault();
-    const cultes = [...f.querySelectorAll('[name=culte]:checked')].map(x => x.value);
-    if (!cultes.length) return toast('Choisis au moins un culte.', 'err');
+    const choisis = [...f.querySelectorAll('[name=culte]:checked')].map(x => opts[+x.value]);
+    if (!choisis.length) return toast('Choisis au moins une semaine ou un culte.', 'err');
     const departement = f.dep.value === '__autre' ? f.autre.value.trim() : f.dep.value;
     if (!departement) return toast('Précise le département.', 'err');
     const base = {
@@ -274,13 +302,13 @@ async function vueDepot() {
       support: f.support.value, support_description: f.support.value === 'attendu' ? (f.sup_desc.value.trim() || null) : null,
     };
     const bouton = f.querySelector('button'); bouton.disabled = true;
-    const ok = await action(() => store.deposerAnnonces(cultes.map(culte_id => ({ ...base, culte_id }))));
+    const lignes = choisis.flatMap(o => { const groupe = o.semaine ? nouvelId() : null; return o.ids.map(culte_id => ({ ...base, culte_id, groupe })); });
+    const ok = await action(() => store.deposerAnnonces(lignes));
     bouton.disabled = false;
     if (!ok) return;
-    const choisis = ouverts.filter(c => cultes.includes(c.id));
     vue.innerHTML = `<div class="carte etroite">${entete('Merci', 'ANNONCE REÇUE')}
       <p>Ton annonce <b>« ${esc(base.titre)} »</b> a bien été déposée pour :</p>
-      <ul class="liste">${choisis.map(c => `<li>${esc(c.libelle)} — ${dateFr(c.date_culte)}</li>`).join('')}</ul>
+      <ul class="liste">${choisis.map(o => `<li><b>${esc(o.titre)}</b> : ${esc(o.detail)}</li>`).join('')}</ul>
       <p>La gestion du culte va l’examiner. Seules les annonces validées sont inscrites au timing.</p>
       <div class="encadre ${base.support === 'attendu' ? 'fort' : ''}">
         <span class="script">Supports</span>
@@ -386,7 +414,7 @@ function vueNouveau() {
 
 // ---------------------------------------------------------------- page d'un culte
 async function vueCulte(id, onglet) {
-  const c = await store.culte(id);
+  const [c] = await Promise.all([store.culte(id), deps()]);
   if (!c) throw new Error('Ce culte est introuvable.');
   const tete = `<a class="retour" href="#/">← Tous les cultes</a>
     ${entete(dateFr(c.date_culte, { annee: true }), esc(libelleCulte(c, etat.types)).toUpperCase(),
@@ -394,6 +422,7 @@ async function vueCulte(id, onglet) {
     <div class="infos">${hFr(c.heure_debut)}${c.heure_fin ? ' – ' + hFr(c.heure_fin) : ''}
       ${c.dirigeant ? `<span>Dirigeant : <b>${esc(c.dirigeant)}</b></span>` : ''}${c.orateur ? `<span>Prédicateur : <b>${esc(c.orateur)}</b></span>` : ''}
       ${c.theme ? `<span>Thème : <b>${esc(c.theme)}</b></span>` : ''}${c.reference_biblique ? `<span>Référence : <b>${esc(c.reference_biblique)}</b></span>` : ''}
+      ${c.priere_departement_id ? `<span>Prière des serviteurs : <b>${esc(nomDep(c.priere_departement_id))}</b>${c.priere_responsable ? ` (${esc(c.priere_responsable)})` : ''}</span>` : ''}
       <span>Annonces : ${Date.now() <= Date.parse(c.annonces_cloture) ? 'ouvertes jusqu’au ' : 'fermées depuis le '}${quandFr(c.annonces_cloture)}</span>
       ${c.statut === 'annule' ? '<span class="pastille">Culte annulé</span>' : ''}</div>
     ${estEquipe() ? formCulte(c) : ''}
@@ -459,7 +488,7 @@ const signature = (nom, le) => nom ? `${esc(nom)} — ${quandFr(le)}` : '';
 function blocAnnoncesDuJour(validees) {
   const col = (qui, titre) => {
     const l = validees.filter(a => (a.lue_par ?? 'dirigeant') === qui);
-    return `<div class="col-annonces"><h4>${titre}</h4>${l.length ? `<ul>${l.map(a => `<li>${esc(a.titre)}</li>`).join('')}</ul>` : '<p class="muet">Aucune annonce validée.</p>'}</div>`;
+    return `<div class="col-annonces lu-${qui}"><h4>${titre}</h4>${l.length ? `<ul>${l.map(a => `<li>${esc(a.titre)}</li>`).join('')}</ul>` : '<p class="muet">Aucune annonce validée.</p>'}</div>`;
   };
   return `<section class="annonces-jour"><h3>Annonces du jour</h3><div class="deux">${col('pasteur', 'Annonces du pasteur')}${col('dirigeant', 'Annonces du dirigeant')}</div></section>`;
 }
@@ -613,12 +642,13 @@ async function ongletAnnonces(c, zone) {
   const nb = s => liste.filter(a => a.statut === s).length;
   const supportsATraiter = liste.filter(a => a.statut !== 'refusee' && (a.support === 'attendu' || a.support === 'recu')).length;
 
-  const carte = a => `<article class="annonce ${a.statut}" data-id="${a.id}">
+  const carte = a => `<article class="annonce ${a.statut} lu-${a.lue_par === 'pasteur' ? 'pasteur' : 'dirigeant'}" data-id="${a.id}">
     <header><h3>${esc(a.titre)}</h3><div class="puces">
       <span class="puce ${a.statut === 'validee' ? 'ok' : a.statut === 'refusee' ? 'rouge' : 'alerte'}">${STATUTS[a.statut]}</span>
       ${a.support !== 'aucun' ? `<span class="puce ${a.support === 'valide' ? 'ok' : a.support === 'refuse' ? 'rouge' : 'or'}">${SUPPORTS[a.support]}</span>` : ''}
-      ${a.statut === 'validee' ? `<span class="puce">${a.lue_par === 'pasteur' ? 'Annonce du pasteur' : 'Annonce du dirigeant'}</span>` : ''}
-      ${a.hors_delai ? '<span class="puce">Ajoutée après la clôture</span>' : ''}</div></header>
+      ${a.statut === 'validee' ? `<span class="puce lu-${a.lue_par === 'pasteur' ? 'pasteur' : 'dirigeant'}">${a.lue_par === 'pasteur' ? 'Annonce du pasteur' : 'Annonce du dirigeant'}</span>` : ''}
+      ${a.hors_delai ? '<span class="puce">Ajoutée après la clôture</span>' : ''}
+      ${a.groupe && voitAnnonces() ? '<span class="puce" title="Validation, support, texte et commentaire s’appliquent aux 3 cultes de la semaine">Toute la semaine</span>' : ''}</div></header>
     <p class="texte">${esc(a.texte)}</p>
     ${a.support_description ? `<p class="muet">Support : ${esc(a.support_description)}</p>` : ''}
     ${voitAnnonces() ? `<p class="meta">${esc(a.departement)} · ${esc(a.demandeur_nom)} (${esc(a.demandeur_contact)}) · déposée le ${quandFr(a.depose_le)}</p>` : `<p class="meta">${esc(a.departement)}</p>`}
@@ -627,7 +657,7 @@ async function ongletAnnonces(c, zone) {
       ${a.statut !== 'validee' ? '<button class="btn petit" data-act="valider">Valider</button>' : ''}
       ${a.statut !== 'refusee' ? '<button class="btn petit secondaire" data-act="refuser">Refuser</button>' : ''}
       ${a.statut !== 'soumise' ? '<button class="btn petit secondaire" data-act="attente">Remettre à valider</button>' : ''}
-      <select data-act="lue-par" title="Qui lit cette annonce ?"><option value="dirigeant" ${a.lue_par !== 'pasteur' ? 'selected' : ''}>Lue par le dirigeant</option><option value="pasteur" ${a.lue_par === 'pasteur' ? 'selected' : ''}>Lue par le pasteur</option></select>
+      <select data-act="lue-par" class="sel-lu lu-${a.lue_par === 'pasteur' ? 'pasteur' : 'dirigeant'}" title="Qui lit cette annonce ?"><option value="dirigeant" ${a.lue_par !== 'pasteur' ? 'selected' : ''}>Lue par le dirigeant</option><option value="pasteur" ${a.lue_par === 'pasteur' ? 'selected' : ''}>Lue par le pasteur</option></select>
       <select data-act="support">${Object.entries(SUPPORTS).map(([k, l]) => `<option value="${k}" ${a.support === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <button class="lien" data-act="commenter">Commenter</button><button class="lien" data-act="modifier">Modifier</button><button class="lien danger" data-act="supprimer">Supprimer</button>
     </div>` : ''}</article>`;
@@ -652,6 +682,7 @@ async function ongletAnnonces(c, zone) {
         <label>Support<select name="support">${Object.entries(SUPPORTS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label></div>
       <div class="deux"><label>Lue par<select name="lue"><option value="dirigeant">Le dirigeant</option><option value="pasteur">Le pasteur</option></select></label>
         <label class="check"><input type="checkbox" name="valider" checked> Valider directement</label></div>
+      ${['dim1', 'dim2'].includes(c.type_code) ? '<label class="check"><input type="checkbox" name="semaine" checked> Pour toute la semaine : 1er et 2e culte du dimanche et mercredi suivant</label>' : ''}
       <button class="btn">Ajouter</button></form>` : ''}
     ${liste.length ? `<div class="annonces">${liste.map(carte).join('')}</div>`
       : `<div class="carte vide"><p>${voitAnnonces() ? 'Aucune annonce déposée pour ce culte.' : 'Aucune annonce validée pour ce culte.'}</p></div>`}`;
@@ -669,11 +700,16 @@ async function ongletAnnonces(c, zone) {
   btn('ajouter').onclick = () => { const f = zone.querySelector('#f-aj'); f.hidden = !f.hidden; };
   zone.querySelector('#f-aj').onsubmit = async e => {
     e.preventDefault(); const f = e.target;
-    const ok = await action(() => store.ajouterAnnonce({
-      culte_id: c.id, titre: f.titre.value.trim(), texte: f.texte.value.trim(), departement: f.dep.value.trim(),
+    const base = { titre: f.titre.value.trim(), texte: f.texte.value.trim(), departement: f.dep.value.trim(),
       demandeur_nom: f.nom.value.trim(), demandeur_contact: f.contact.value.trim(), support: f.support.value,
-      statut: f.valider.checked ? 'validee' : 'soumise', lue_par: f.lue.value,
-    }), 'Annonce ajoutée.');
+      statut: f.valider.checked ? 'validee' : 'soumise', lue_par: f.lue.value };
+    const ok = await action(async () => {
+      if (!f.semaine?.checked) return store.ajouterAnnonce({ ...base, culte_id: c.id });
+      const sem = (await store.cultesEntre(c.date_culte, plusJours(c.date_culte, 3)))
+        .filter(x => x.statut !== 'annule' && ((x.date_culte === c.date_culte && ['dim1', 'dim2'].includes(x.type_code)) || (x.date_culte === plusJours(c.date_culte, 3) && x.type_code === 'mercredi')));
+      const groupe = nouvelId();
+      for (const x of sem) await store.ajouterAnnonce({ ...base, culte_id: x.id, groupe });
+    }, 'Annonce ajoutée.');
     if (ok) router();
   };
   zone.querySelectorAll('.annonce').forEach(art => {
@@ -821,8 +857,9 @@ async function vueEquipe() {
     + `<div class="carte"><table class="timing"><thead><tr><th>Nom</th><th>Courriel</th><th>Rôle</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
       ${profils.map(p => `<tr data-id="${p.id}"><td><b>${esc(p.nom || '—')}</b></td><td>${esc(p.email ?? '')}</td>
         <td>${admin && p.id !== etat.profil.id ? `<select data-act="role">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${p.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : esc(ROLES[p.role])}
-          ${p.role === 'chef_departement' ? `<div class="chef-deps">${depsDe(p.id).length ? esc(depsDe(p.id).join(', ')) : '<span class="rouge">Aucun département</span>'} <button class="lien" data-act="chef-deps">Choisir ses départements</button></div>` : ''}</td>
-        ${admin ? `<td>${p.id !== etat.profil.id ? '<button class="lien danger" data-act="suppr">Retirer</button>' : '<span class="muet">toi</span>'}</td>` : ''}</tr>`).join('')}
+          ${p.role !== 'en_attente' && !['admin', 'gestion'].includes(p.role) || depsDe(p.id).length ? `<div class="chef-deps">${depsDe(p.id).length ? 'Chef : ' + esc(depsDe(p.id).join(', ')) : p.role === 'chef_departement' ? '<span class="rouge">Aucun département</span>' : '<span class="muet">Chef d’aucun département</span>'} <button class="lien" data-act="chef-deps">Choisir ses départements</button></div>` : ''}
+          ${['admin', 'gestion'].includes(p.role) && !depsDe(p.id).length ? '<div class="chef-deps"><button class="lien" data-act="chef-deps">Aussi chef d’un département ?</button></div>' : ''}</td>
+        ${admin ? `<td class="outils-compte">${p.id !== etat.profil.id ? '<button class="lien" data-act="mdp">Mot de passe</button> <button class="lien danger" data-act="suppr">Retirer</button>' : '<span class="muet">toi</span>'}</td>` : ''}</tr>`).join('')}
     </tbody></table></div>
     ${admin ? `<details class="carte deps-service"><summary><b>Départements de service</b> <span class="muet">— ${etat.deps.filter(d => visDep(d) === 'vedette').length} en vedette, ${etat.deps.filter(d => visDep(d) === 'masque').length} masqués</span></summary>
       <p class="aide">En vedette : en tête des listes et toujours suivis dans le Programme du mois. Masqué : absent des pages Service, Programme et Serviteurs (le formulaire d’annonces garde tous les départements).</p>
@@ -834,8 +871,9 @@ async function vueEquipe() {
       <li><b>Administrateur</b> : tout, y compris les rôles (ministère du culte).</li>
       <li><b>Gestion du culte</b> : cultes, timing, validation des annonces, pilotage du direct.</li>
       <li><b>Communication</b> : lit toutes les annonces et leurs supports, et le timing.</li>
-      <li><b>Chef de département</b> : gère la liste des serviteurs et le programme de service de ses départements, pointe les présences.</li>
-      <li><b>Lecteur</b> : lit le conducteur, les annonces validées et suit le direct.</li></ul>
+      <li><b>Lecteur</b> : lit le conducteur, les annonces validées et suit le direct.</li>
+      <li><b>Chef de département (service seulement)</b> : pour un chef qui n’a besoin que du service.</li></ul>
+      <p><b>Chef de département, en plus du rôle :</b> n’importe quel compte peut aussi être chef. Ex. : la responsable de la gestion des cultes reste « Gestion du culte » ; le chef des Lévites est « Lecteur » (il voit le conducteur et le direct). Clique « Choisir ses départements » : il gère alors les serviteurs, le programme et les présences de ces départements, en gardant son rôle.</p>
       <p>Pour ajouter quelqu’un : il crée son compte sur la page Connexion, puis tu lui donnes un rôle ici.</p></div>`;
   vue.querySelectorAll('[data-act=role]').forEach(s => s.onchange = async () => {
     await action(() => store.majProfil(s.closest('tr').dataset.id, { role: s.value }), 'Rôle mis à jour.'); router();
@@ -858,6 +896,19 @@ async function vueEquipe() {
         ${masques.length ? `<details ${masques.some(d => actuels.includes(d.id)) ? 'open' : ''}><summary>Départements masqués (${masques.length})</summary><fieldset>${masques.map(caseDep).join('')}</fieldset></details>` : ''}</div>`,
       { ok: 'Enregistrer', lire: d => [...d.querySelectorAll('input:checked')].map(x => x.value) });
     if (choix) { await action(() => store.definirChefs(id, choix), 'Départements enregistrés.'); router(); }
+  });
+  vue.querySelectorAll('[data-act=mdp]').forEach(b => b.onclick = async () => {
+    const id = b.closest('tr').dataset.id; const p = profils.find(x => x.id === id);
+    const propose = 'Hesed-' + String(Math.floor(1000 + Math.random() * 9000));
+    const mdp = await boite(`<p>Nouveau mot de passe temporaire pour <b>${esc(p?.nom || p?.email || '')}</b></p>
+      <label>Mot de passe (8 caractères minimum)<input name="mdp" value="${propose}" minlength="8" maxlength="72" required autocomplete="off"></label>
+      <p class="aide">Transmets-le-lui en privé (texto, appel). Il pourra le changer en cliquant sur son nom, en haut à droite.</p>`,
+      { ok: 'Enregistrer', lire: d => d.querySelector('[name=mdp]').value.trim() });
+    if (mdp === null) return;
+    if (mdp.length < 8) return toast('Au moins 8 caractères.', 'err');
+    if (await action(() => store.adminMotDePasse(id, mdp))) {
+      await boite(`<p>Mot de passe de <b>${esc(p?.nom || '')}</b> changé.</p><p class="code-mdp">${esc(mdp)}</p><p class="aide">Courriel de connexion : ${esc(p?.email || '')}</p>`, { annuler: false });
+    }
   });
   vue.querySelectorAll('[data-act=suppr]').forEach(b => b.onclick = async () => {
     if (!await confirmer('Retirer ce compte de la plateforme ?')) return;
@@ -907,7 +958,7 @@ async function ongletService(c, zone) {
     const rot = rots.find(r => r.departement_id === d.id && r.actif);
     const eqs = rot ? equipesDuMois(rot, c.date_culte) : [];
     return `<section class="dep-service" data-dep="${d.id}">
-      ${rot ? `<div class="rotation-bande"><span>Équipes du mois : <b>${esc(eqs.join(' et '))}</b></span><button class="btn petit secondaire" data-act="appliquer-rot" data-dep="${d.id}">Appliquer la rotation</button></div>` : ''}
+      ${rot ? `<div class="rotation-bande">${eqs.length ? `<span>Équipes du mois : <b>${esc(eqs.join(' et '))}</b></span>${equipe ? `<button class="btn petit secondaire" data-act="appliquer-rot" data-dep="${d.id}">Placer les équipes du mois</button>` : ''}` : `<span>Équipes de ce mois <b>pas encore choisies</b>${equipe ? ' : page Programme ou Serviteurs' : ' par le ministère des cultes'}.</span>`}</div>` : ''}
       <header><h3>${etoile(d)}${esc(d.nom)}</h3><span class="muet">${l.filter(a => a.type !== 'reserve').length} au programme · ${l.filter(a => a.priere_le).length} à la prière · ${l.filter(a => a.poste_le).length} au poste</span></header>
       ${l.length ? `<table class="timing service"><thead><tr><th>Serviteur</th><th>Poste</th><th>Prière</th><th>Au poste</th><th>Type</th><th>Présence</th><th></th></tr></thead><tbody>${l.map(ligne).join('')}</tbody></table>`
         : '<p class="muet">Personne au programme pour ce culte.</p>'}
@@ -978,20 +1029,18 @@ async function vueServiteurs() {
     ? `<select data-champ-sv="equipe"><option value="">— Aucune —</option>${rot.equipes.map(e => `<option ${s.equipe === e ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select>`
     : `<input data-champ-sv="equipe" value="${esc(s.equipe ?? '')}" maxlength="60" placeholder="Équipe">`;
   const auj = isoDate(new Date());
-  const apercu = rot ? Array.from({ length: 6 }, (_, k) => { const d = dateLocale(auj); d.setDate(1); d.setMonth(d.getMonth() + k); return d; })
-    .map(d => `<tr><td>${['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'][d.getMonth()]} ${d.getFullYear()}</td>
-      <td><b>${esc(equipesDuMois(rot, isoDate(d)).join(' et '))}</b></td>
-      <td class="muet">${equipesDuMois(rot, isoDate(d)).map(e => `${liste.filter(s => s.equipe === e && s.actif).length} ${esc(e)}`).join(' · ')}</td></tr>`).join('') : '';
-  const moisDep = rot ? String(rot.mois_depart).slice(0, 7) : auj.slice(0, 7);
-  const carteRotation = `<details class="carte rotation" ${rot ? 'open' : ''}><summary><b>${rot ? `Rotation mensuelle : ${rot.par_mois} équipe${rot.par_mois > 1 ? 's' : ''} par mois` : 'Activer une rotation mensuelle des équipes'}</b>${rot && !rot.actif ? ' <span class="puce">en pause</span>' : ''}</summary>
-    ${rot ? `<table class="timing apercu"><thead><tr><th>Mois</th><th>Équipes de service</th><th>Membres actifs</th></tr></thead><tbody>${apercu}</tbody></table>
-      <p class="aide">Les équipes du mois sont ajoutées automatiquement au programme de chaque culte créé (dimanche et mercredi). Pour un culte déjà créé : bouton « Appliquer la rotation » dans son onglet Service.</p>` : ''}
-    <form id="f-rot" class="formulaire">
-      <label>Équipes, dans l’ordre de passage (une par ligne)<textarea name="eqs" rows="6" required>${esc(rot?.equipes.join('\n') ?? '')}</textarea></label>
-      <div class="deux"><label>Équipes de service par mois<input type="number" name="par" min="1" max="20" value="${rot?.par_mois ?? 2}" required></label>
-        <label>Mois où servent les premières de la liste<input type="month" name="mois" value="${moisDep}" required></label></div>
-      <label class="check"><input type="checkbox" name="actif" ${!rot || rot.actif ? 'checked' : ''}> Rotation active</label>
-      <button class="btn">Enregistrer la rotation</button></form></details>`;
+  const equipeMin = estEquipe();
+  const apercu = rot ? Array.from({ length: 6 }, (_, k) => { const d = dateLocale(auj); d.setDate(1); d.setMonth(d.getMonth() + k); return isoDate(d).slice(0, 7); })
+    .map(m => { const eqs = equipesDuMois(rot, m); return `<tr><td>${esc(libMois(m))}</td>
+      <td>${eqs.length ? `<b>${esc(eqs.join(' et '))}</b>` : '<span class="muet">Pas encore choisies</span>'}</td>
+      <td class="muet">${eqs.map(e => `${liste.filter(s => s.equipe === e && s.actif).length} ${esc(e)}`).join(' · ')}</td>
+      <td>${equipeMin ? `<button class="lien" data-act="choisir-eq" data-mois="${m}">${eqs.length ? 'Changer' : 'Choisir'}</button>` : ''}</td></tr>`; }).join('') : '';
+  const carteRotation = `<details class="carte rotation" ${rot ? 'open' : ''}><summary><b>${rot ? 'Équipes de service du mois' : 'Organiser ce département en équipes (tribus)'}</b></summary>
+    ${rot ? `<table class="timing apercu"><thead><tr><th>Mois</th><th>Équipes choisies</th><th>Membres actifs</th><th></th></tr></thead><tbody>${apercu}</tbody></table>
+      <p class="aide">Le ministère des cultes choisit les équipes de chaque mois. Elles sont alors placées à tous les cultes du mois ; aucune équipe n’est choisie automatiquement.</p>` : ''}
+    ${equipeMin ? `<form id="f-rot" class="formulaire">
+      <label>Liste des équipes (une par ligne)<textarea name="eqs" rows="6" required>${esc(rot?.equipes.join('\n') ?? '')}</textarea></label>
+      <button class="btn">Enregistrer la liste</button></form>` : ''}</details>`;
   vue.innerHTML = entete('Serviteurs', esc(dep.nom).toUpperCase(), `<button class="btn secondaire" data-act="badges">Imprimer les badges QR</button>`)
     + (mesDeps.length > 1 ? `<label class="choix-dep">Département <select id="sel-dep-serv">${optionsDeps(mesDeps, dep.id, d => { const n = servs.filter(s => s.departement_id === d.id).length; return n ? ` (${n} serviteur${n > 1 ? 's' : ''})` : ''; })}</select></label>` : '')
     + `<div class="carte">${liste.length ? `<table class="timing serv"><thead><tr><th>Nom</th><th>${rot ? 'Équipe' : 'Équipe (facultatif)'}</th><th>Téléphone</th><th>Actif</th><th>QR personnel</th><th></th></tr></thead><tbody>
@@ -1009,12 +1058,14 @@ async function vueServiteurs() {
     ${carteRotation}
     <div id="badges" class="badges">${liste.filter(s => s.actif).map(s => `<div class="badge"><div class="qr">${qrSvg(urlScan(s.code))}</div><b>${esc(s.nom)}</b><span>${esc(dep.nom)}${s.equipe ? ' · ' + esc(s.equipe) : ''}</span><small>Centre Hesed · Vases d’Honneur</small></div>`).join('')}</div>`;
   vue.querySelector('#sel-dep-serv')?.addEventListener('change', e => { etat.depServ = e.target.value; router(); });
-  vue.querySelector('#f-rot').onsubmit = async e => {
+  const fRot = vue.querySelector('#f-rot');
+  if (fRot) fRot.onsubmit = async e => {
     e.preventDefault(); const f = e.target;
     const equipes = [...new Set(f.eqs.value.split('\n').map(x => x.trim()).filter(Boolean))].map(x => x.slice(0, 60));
     if (!equipes.length) return toast('Indique au moins une équipe.', 'err');
-    if (await action(() => store.enregistrerRotation({ departement_id: dep.id, equipes, par_mois: Math.max(1, +f.par.value || 1), mois_depart: f.mois.value + '-01', actif: f.actif.checked }), 'Rotation enregistrée.')) router();
+    if (await action(() => store.enregistrerRotation({ departement_id: dep.id, equipes, par_mois: rot?.par_mois ?? 2, mois_depart: rot?.mois_depart ?? auj.slice(0, 7) + '-01', actif: true }), 'Liste enregistrée.')) router();
   };
+  vue.querySelectorAll('[data-act=choisir-eq]').forEach(b => b.onclick = () => choisirEquipesMois(rot, dep, b.dataset.mois));
   vue.querySelectorAll('[data-champ-sv]').forEach(el => el.onchange = async () => {
     const id = el.closest('tr').dataset.id; const ch = el.dataset.champSv;
     const v = ch === 'actif' ? el.checked : (el.value.trim() || null);
@@ -1118,11 +1169,73 @@ async function preparerMoisDialogue(defaut = moisParDefaut()) {
   }
 }
 
+// Équipes (tribus) d'un mois : choisies par le ministère, puis placées à tous les cultes du mois
+async function choisirEquipesMois(rot, dep, mois) {
+  if (!rot) return;
+  const actuelles = equipesDuMois(rot, mois);
+  const choix = await boite(`<p><b>${esc(dep.nom)}</b> — équipes de service de <b>${esc(libMois(mois))}</b></p>
+    <div class="choix-equipes">${rot.equipes.map(e => `<label class="check"><input type="checkbox" value="${esc(e)}" ${actuelles.includes(e) ? 'checked' : ''}> ${esc(e)}</label>`).join('')}</div>
+    <p class="aide">Les membres actifs des équipes cochées sont placés à tous les cultes du mois déjà créés. Changer d’équipe retire celles d’avant (sauf les serviteurs déjà pointés).</p>`,
+    { ok: 'Enregistrer et placer', lire: d => [...d.querySelectorAll('input:checked')].map(x => x.value) });
+  if (choix === null) return;
+  let n = 0;
+  if (await action(async () => { n = await store.choisirEquipesMois(dep.id, mois + '-01', choix); }))
+    { toast(choix.length ? `${choix.join(' et ')} : ${n} ajout${n > 1 ? 's' : ''} au programme.` : 'Aucune équipe pour ce mois.'); router(); }
+}
+
+// Prière des serviteurs : tous les départements y passent, ministère par ministère (ordre de l'organigramme)
+const cleCulte = c => c.date_culte + ' ' + c.heure_debut;
+function cartePriere(cultes, hist) {
+  const ordre = etat.deps;
+  const passes = new Set(hist.map(h => h.priere_departement_id));
+  const jamais = ordre.filter(d => !passes.has(d.id));
+  const parMin = {}; ordre.forEach(d => { (parMin[d.ministere] ??= []).push(d); });
+  const options = sel => '<option value="">— À choisir —</option>' + Object.entries(parMin).map(([m, l]) =>
+    `<optgroup label="${esc(m)}">${l.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.nom)}</option>`).join('')}</optgroup>`).join('');
+  const minDe = id => etat.deps.find(d => d.id === id)?.ministere ?? '';
+  const jamaisParMin = {}; jamais.forEach(d => { (jamaisParMin[d.ministere] ??= []).push(d.nom); });
+  return `<details class="carte priere" open><summary><b>Prière des serviteurs</b> <span class="muet">— le département qui la dirige à chaque culte</span></summary>
+    <div class="barre-outils"><button class="btn petit" data-act="priere-suite">Proposer la suite du tour</button>
+      <span class="muet">${ordre.length - jamais.length} / ${ordre.length} départements déjà passés</span></div>
+    <div class="scroll"><table class="timing priere-table"><thead><tr><th>Culte</th><th>Département</th><th>Ministère</th><th>Dirigée par</th></tr></thead><tbody>
+    ${cultes.map(c => { const d = dateLocale(c.date_culte); return `<tr data-c="${c.id}"><td><a href="#/culte/${c.id}/timing"><b>${JOURS_COURTS[d.getDay()]} ${d.getDate()}</b> <small>${esc(courtCulte(c))}</small></a></td>
+      <td><select data-act="priere-dep">${options(c.priere_departement_id)}</select></td>
+      <td class="muet" data-min>${esc(minDe(c.priere_departement_id))}</td>
+      <td><input data-act="priere-resp" value="${esc(c.priere_responsable ?? '')}" maxlength="120" placeholder="Nom (facultatif)"></td></tr>`; }).join('')}
+    </tbody></table></div>
+    ${jamais.length ? `<details class="pas-passes"><summary>Pas encore passés (${jamais.length})</summary>
+      ${Object.entries(jamaisParMin).map(([m, l]) => `<p><b>${esc(m)}</b> : ${esc(l.join(', '))}</p>`).join('')}</details>` : '<p class="aide"><b>Tous les départements sont passés.</b> Le tour recommence.</p>'}
+    <p class="aide">« Proposer la suite du tour » remplit seulement les cultes encore vides, en suivant l’organigramme ministère par ministère, à partir du dernier département passé. Tout reste modifiable.</p></details>`;
+}
+function brancherPriere(cultes, hist) {
+  vue.querySelectorAll('.priere-table [data-act=priere-dep]').forEach(sel => sel.onchange = async () => {
+    const tr = sel.closest('tr');
+    if (await action(() => store.majCulte(tr.dataset.c, { priere_departement_id: sel.value || null }), 'Prière des serviteurs enregistrée.')) router();
+  });
+  vue.querySelectorAll('.priere-table [data-act=priere-resp]').forEach(inp => inp.onchange = () =>
+    action(() => store.majCulte(inp.closest('tr').dataset.c, { priere_responsable: inp.value.trim() || null }), 'Enregistré.'));
+  vue.querySelector('[data-act=priere-suite]')?.addEventListener('click', async () => {
+    const ordre = etat.deps.map(d => d.id);
+    const connus = hist.filter(h => h.priere_departement_id).map(h => ({ cle: cleCulte(h), dep: h.priere_departement_id }));
+    const vides = [...cultes].filter(c => !c.priere_departement_id).sort((a, b) => cleCulte(a).localeCompare(cleCulte(b)));
+    if (!vides.length) return toast('Tous les cultes du mois ont déjà un département.', 'err');
+    const plan = [];
+    for (const c of vides) {
+      const avant = connus.filter(x => x.cle < cleCulte(c)).sort((a, b) => a.cle.localeCompare(b.cle)).pop();
+      const k = avant ? ordre.indexOf(avant.dep) : -1;
+      const dep = ordre[(k + 1) % ordre.length];
+      plan.push([c.id, dep]); connus.push({ cle: cleCulte(c), dep });
+    }
+    if (!await confirmer(`Proposer un département pour ${plan.length} culte${plan.length > 1 ? 's' : ''} encore vide${plan.length > 1 ? 's' : ''} ? (Premier : ${nomDep(plan[0][1])})`)) return;
+    if (await action(async () => { for (const [id, dep] of plan) await store.majCulte(id, { priere_departement_id: dep }); }, 'Suite du tour proposée.')) router();
+  });
+}
+
 async function vueProgramme(moisParam) {
   const mois = /^\d{4}-\d{2}$/.test(moisParam ?? '') ? moisParam : moisParDefaut();
   const [y, mo] = mois.split('-').map(Number);
   const debut = `${mois}-01`, fin = isoDate(new Date(y, mo, 0));
-  const [cultesTous, geres, servs, rots] = await Promise.all([store.cultesEntre(debut, fin), store.departementsGeres(), store.serviteurs(), store.rotations(), deps()]);
+  const [cultesTous, geres, servs, rots, hist] = await Promise.all([store.cultesEntre(debut, fin), store.departementsGeres(), store.serviteurs(), store.rotations(), estEquipe() ? store.prieres() : [], deps()]);
   const cultes = cultesTous.filter(c => c.statut !== 'annule');
   let aff = await store.affectationsDe(cultes.map(c => c.id));
   const equipe = estEquipe();
@@ -1151,7 +1264,8 @@ async function vueProgramme(moisParam) {
     return lignes ? `<details class="carte suivi" open><summary><b>Suivi des départements</b> <span class="muet">— programme rempli pour combien de cultes du mois</span></summary>
       <table class="timing"><thead><tr><th>Département</th><th>Cultes couverts</th><th>État</th><th></th></tr></thead><tbody>${lignes}</tbody></table></details>` : '';
   })() : '';
-  if (!dep) { vue.innerHTML = tete + suivi + `<div class="carte vide"><p>Aucun département ne t’est attribué.</p></div>`; return; }
+  const priere = equipe ? cartePriere(cultes, hist) : '';
+  if (!dep) { vue.innerHTML = tete + priere + suivi + `<div class="carte vide"><p>Aucun département ne t’est attribué.</p></div>`; brancherPriere(cultes, hist); return; }
   const rot = rots.find(r => r.departement_id === dep.id && r.actif);
   const ordreEq = e => rot?.equipes.indexOf(e) ?? -1;
   const membres = servs.filter(s => s.departement_id === dep.id && s.actif)
@@ -1160,13 +1274,14 @@ async function vueProgramme(moisParam) {
   const nbCol = cid => aff.filter(a => a.culte_id === cid && a.departement_id === dep.id && a.type !== 'reserve').length;
   const enTete = cultes.map(c => { const d = dateLocale(c.date_culte);
     return `<th class="col-culte ${c.type_code === 'special' ? 'special' : ''}"><a href="#/culte/${c.id}/service">${JOURS_COURTS[d.getDay()]} ${d.getDate()}<small>${esc(courtCulte(c))}</small></a></th>`; }).join('');
-  vue.innerHTML = tete + suivi + `
+  vue.innerHTML = tete + priere + suivi + `
     <div class="barre-outils">
       ${mesDeps.length > 1 ? `<label class="choix-dep">Département <select id="sel-dep-prog">${optionsDeps(mesDeps, dep.id)}</select></label>` : `<b class="dep-titre">${esc(dep.nom)}</b>`}
       <span class="sep"></span>
       <button class="btn petit secondaire" data-act="repliquer">Même programme que le 1er culte de chaque type</button>
     </div>
-    ${rot ? `<p class="aide">Rotation : ${esc(rot.equipes.length)} équipes, ${rot.par_mois} par mois. Ce mois-ci : <b>${esc(equipesDuMois(rot, debut).join(' et '))}</b> (déjà placées automatiquement).</p>` : ''}
+    ${rot ? `<p class="aide">${equipesDuMois(rot, debut).length ? `Équipes de ce mois : <b>${esc(equipesDuMois(rot, debut).join(' et '))}</b> (placées à tous les cultes du mois).` : 'Équipes de ce mois : <b>pas encore choisies</b>.'}
+      ${equipe ? ` <button class="lien" data-act="choisir-eq" data-mois="${mois}">${equipesDuMois(rot, debut).length ? 'Changer' : 'Choisir les équipes du mois'}</button>` : ''}</p>` : ''}
     <p class="aide">Coche qui sert à quel culte. Les postes, la réserve et le pointage se règlent dans l’onglet Service de chaque culte (clic sur la date).</p>
     ${membres.length ? `<div class="scroll grille-mois"><table class="timing mois"><thead><tr><th class="col-nom">Serviteur</th>${enTete}<th>Total</th></tr></thead><tbody>
       ${membres.map(s => `<tr data-sv="${s.id}"><td class="col-nom"><b>${esc(s.nom)}</b>${s.equipe ? ` <span class="puce">${esc(s.equipe)}</span>` : ''}</td>
@@ -1176,6 +1291,8 @@ async function vueProgramme(moisParam) {
       : `<div class="carte vide"><p>Aucun serviteur actif dans ${esc(dep.nom)}. <a href="#/serviteurs">Ajouter des serviteurs</a></p></div>`}`;
 
   vue.querySelectorAll('[data-act=preparer-mois]').forEach(b => b.onclick = () => preparerMoisDialogue(mois));
+  if (equipe) brancherPriere(cultes, hist);
+  vue.querySelectorAll('[data-act=choisir-eq]').forEach(b => b.onclick = () => choisirEquipesMois(rot, dep, b.dataset.mois));
   vue.querySelector('#sel-dep-prog')?.addEventListener('change', e => { etat.depServ = e.target.value; router(); });
   vue.querySelectorAll('[data-act=voir-dep]').forEach(b => b.onclick = () => { etat.depServ = b.closest('tr').dataset.dep; router(); });
   vue.querySelectorAll('.case input').forEach(cb => cb.onchange = async () => {
@@ -1204,6 +1321,16 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act;
   if (a === 'deconnexion') { await store.deconnexion(); location.hash = '#/'; router(); }
+  if (a === 'mon-mdp') {
+    const v = await boite(`<p><b>Changer mon mot de passe</b></p><p class="muet">${esc(etat.profil?.email || '')}</p>
+      <label>Nouveau mot de passe (8 caractères minimum)<input name="m1" type="password" minlength="8" autocomplete="new-password"></label>
+      <label>Le retaper<input name="m2" type="password" minlength="8" autocomplete="new-password"></label>`,
+      { ok: 'Enregistrer', lire: d => [d.querySelector('[name=m1]').value, d.querySelector('[name=m2]').value] });
+    if (!v) return;
+    if (v[0].length < 8) return toast('Au moins 8 caractères.', 'err');
+    if (v[0] !== v[1]) return toast('Les deux mots de passe sont différents.', 'err');
+    await action(() => store.changerMotDePasse(v[0]), 'Mot de passe changé.');
+  }
   if (a === 'demo-reset') { store.reinitialiserDemo(); toast('Démo réinitialisée.'); router(); }
   if (a === 'demo-gestion') { store.choisirRole('gestion'); location.hash = '#/'; }
   if (a === 'edit-culte') { const f = document.getElementById('f-culte'); f.hidden = !f.hidden; }

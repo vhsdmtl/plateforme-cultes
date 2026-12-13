@@ -36,6 +36,8 @@ export function creerStore(url, cle) {
     async profils() { return verifier(await sb.from('profils').select('*').order('cree_le')); },
     async majProfil(id, patch) { verifier(await sb.from('profils').update(patch).eq('id', id)); },
     async supprimerProfil(id) { verifier(await sb.from('profils').delete().eq('id', id)); },
+    async changerMotDePasse(mdp) { verifier(await sb.auth.updateUser({ password: mdp })); },
+    async adminMotDePasse(profilId, mdp) { verifier(await sb.rpc('admin_mot_de_passe', { p_profil: profilId, p_mdp: mdp })); },
 
     // --- Référentiels
     async types() { return verifier(await sb.from('types_culte').select('*').order('ordre')); },
@@ -105,7 +107,7 @@ export function creerStore(url, cle) {
       const p = await this.monProfil();
       if (!p) return [];
       if (['admin', 'gestion'].includes(p.role)) return (await this.departements()).map(d => d.id);
-      if (p.role !== 'chef_departement') return [];
+      if (p.role === 'en_attente') return [];  // chef = a des départements, quel que soit son rôle
       return verifier(await sb.from('chefs_departement').select('departement_id').eq('profil_id', p.id)).map(x => x.departement_id);
     },
     async serviteurs() { return verifier(await sb.from('serviteurs').select('*').order('nom')); },
@@ -133,6 +135,8 @@ export function creerStore(url, cle) {
     async preparerMois(mois) { return verifier(await sb.rpc('preparer_mois', { p_mois: mois })); },
     async rotations() { return verifier(await sb.from('rotations').select('*')); },
     async enregistrerRotation(r) { verifier(await sb.from('rotations').upsert(r)); },
+    async choisirEquipesMois(dep, mois, equipes) { return verifier(await sb.rpc('choisir_equipes_mois', { p_dep: dep, p_mois: mois, p_equipes: equipes })); },
+    async prieres() { return verifier(await sb.from('cultes').select('id,date_culte,heure_debut,priere_departement_id').not('priere_departement_id', 'is', null)); },
     async appliquerRotation(culte, dep) { return verifier(await sb.rpc('appliquer_rotation', { p_culte: culte, p_dep: dep })); },
     async scanInfos(code) { return verifier(await sb.rpc('scan_infos', { p_code: code }))[0] ?? null; },
     async scanPointer(code, etape) { verifier(await sb.rpc('scan_pointer', { p_code: code, p_etape: etape })); },

@@ -116,7 +116,7 @@ function graines() {
     if (poste !== null || k < 5) db.affectations.push(nouvelleAffectation(c1.id, sv, { poste, type: poste ? 'service' : 'reserve' }));
   }));
   const premier = new Date(); const moisDep = `${premier.getFullYear()}-${String(premier.getMonth() + 1).padStart(2, '0')}-01`;
-  db.rotations.push({ departement_id: depId('Tribus'), equipes: ['Ruben', 'Siméon', 'Lévi', 'Juda', 'Dan', 'Nephtali', 'Gad', 'Aser', 'Issacar', 'Zabulon', 'Joseph', 'Benjamin'], par_mois: 2, mois_depart: moisDep, actif: true });
+  db.rotations.push({ departement_id: depId('Tribus'), equipes: ['Ruben', 'Siméon', 'Lévi', 'Juda', 'Dan', 'Nephtali', 'Gad', 'Aser', 'Issacar', 'Zabulon', 'Joseph', 'Benjamin'], par_mois: 2, mois_depart: moisDep, actif: true, choix: { [moisDep.slice(0, 7)]: ['Ruben', 'Siméon'] } });
   const tribus = { Ruben: ['Abel Kra', 'Bintou Koné', 'Cédric Aké'], 'Siméon': ['Diane Yapi', 'Éric Gnahoré', 'Fanta Soro'], 'Lévi': ['Gilles Tapé', 'Hélène Dje'], Juda: ['Irène Boni', 'Kevin Amani'] };
   Object.entries(tribus).forEach(([eq, noms]) => noms.forEach(nom => db.serviteurs.push({ id: uuid(), departement_id: depId('Tribus'), nom, telephone: null, actif: true, equipe: eq, code: code12(), cree_le: new Date().toISOString() })));
   db.cultes.forEach(c => rotationInterne(db, c.id));
@@ -184,7 +184,7 @@ export function creerStore() {
       const now = Date.now();
       return charger().cultes.filter(c => c.statut !== 'annule' && now <= Date.parse(c.annonces_cloture))
         .sort((a, b) => (a.date_culte + a.heure_debut).localeCompare(b.date_culte + b.heure_debut))
-        .map(c => ({ id: c.id, libelle: c.titre || TYPES.find(t => t.code === c.type_code).libelle, date_culte: c.date_culte, heure_debut: c.heure_debut, annonces_cloture: c.annonces_cloture }));
+        .map(c => ({ id: c.id, libelle: c.titre || TYPES.find(t => t.code === c.type_code).libelle, date_culte: c.date_culte, heure_debut: c.heure_debut, annonces_cloture: c.annonces_cloture, type_code: c.type_code }));
     },
     async prochainsCultes() {
       const auj = isoDate(new Date());
@@ -250,7 +250,17 @@ export function creerStore() {
       return charger().annonces.filter(a => ids.includes(a.culte_id)).map(a => ({ culte_id: a.culte_id, statut: a.statut, support: a.support }));
     },
     async ajouterAnnonce(a) { exige(equipe()); return this.deposerAnnonces([a]); },
-    async majAnnonce(id, patch) { exige(equipe()); maj(d => Object.assign(d.annonces.find(a => a.id === id), patch)); },
+    async majAnnonce(id, patch) {
+      exige(equipe());
+      maj(d => {
+        const a = d.annonces.find(x => x.id === id); Object.assign(a, patch);
+        // même règle que la base : la validation, le texte et le support valent pour toute la semaine
+        const commun = Object.fromEntries(Object.entries(patch).filter(([k]) => ['titre', 'texte', 'statut', 'support', 'support_description', 'commentaire_gestion'].includes(k)));
+        if (a.groupe && Object.keys(commun).length) d.annonces.filter(x => x.groupe === a.groupe && x.id !== id).forEach(x => Object.assign(x, commun));
+      });
+    },
+    async changerMotDePasse() { exige(r()); },
+    async adminMotDePasse() { exige(r() === 'admin'); },
     async supprimerAnnonce(id) { exige(equipe()); maj(d => { d.annonces = d.annonces.filter(a => a.id !== id); }); },
 
     async demarrer(itemId) {
@@ -283,7 +293,7 @@ export function creerStore() {
     async definirChefs(profilId, depIds) { exige(equipe()); maj(d => { d.chefs = d.chefs.filter(x => x.profil_id !== profilId).concat(depIds.map(x => ({ profil_id: profilId, departement_id: x }))); }); },
     async departementsGeres() {
       if (equipe()) return DEPS.map(d => d.id);
-      if (r() !== 'chef_departement') return [];
+      if (!r() || r() === 'public' || moi()?.role === 'en_attente') return [];
       return charger().chefs.filter(x => x.profil_id === moi().id).map(x => x.departement_id);
     },
     async serviteurs() { const g = await this.departementsGeres(); return clone(charger().serviteurs.filter(x => g.includes(x.departement_id)).sort((a, b) => a.nom.localeCompare(b.nom))); },
@@ -352,8 +362,21 @@ export function creerStore() {
     async rotations() { exige(r()); return clone(charger().rotations ?? []); },
     async enregistrerRotation(rot) {
       const g = await this.departementsGeres(); exige(g.includes(rot.departement_id));
-      maj(d => { d.rotations = (d.rotations ?? []).filter(x => x.departement_id !== rot.departement_id).concat([{ ...rot }]); });
+      maj(d => { const avant = (d.rotations ?? []).find(x => x.departement_id === rot.departement_id); d.rotations = (d.rotations ?? []).filter(x => x !== avant).concat([{ choix: {}, ...avant, ...rot }]); });
     },
+    async choisirEquipesMois(dep, mois, equipes) {
+      exige(equipe()); const cle = mois.slice(0, 7); let n = 0;
+      maj(d => {
+        const rot = d.rotations.find(x => x.departement_id === dep); const avant = rot.choix?.[cle] ?? [];
+        rot.choix = { ...(rot.choix ?? {}) }; if (equipes.length) rot.choix[cle] = equipes; else delete rot.choix[cle];
+        const ids = d.cultes.filter(c => c.date_culte.startsWith(cle) && c.statut !== 'annule').map(c => c.id);
+        d.affectations = d.affectations.filter(a => { if (a.departement_id !== dep || !ids.includes(a.culte_id) || a.type !== 'service' || a.priere_le || a.poste_le) return true;
+          const sv = d.serviteurs.find(x => x.id === a.serviteur_id); return !(sv && avant.includes(sv.equipe) && !equipes.includes(sv.equipe)); });
+        ids.forEach(id => { n += rotationInterne(d, id, dep); });
+      });
+      return n;
+    },
+    async prieres() { exige(r()); return clone(charger().cultes.filter(c => c.priere_departement_id).map(c => ({ id: c.id, date_culte: c.date_culte, heure_debut: c.heure_debut, priere_departement_id: c.priere_departement_id }))); },
     async appliquerRotation(culte, dep) {
       const g = await this.departementsGeres(); exige(g.includes(dep)); let n = 0;
       maj(d => { n = rotationInterne(d, culte, dep); }); return n;

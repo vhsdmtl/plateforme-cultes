@@ -88,9 +88,7 @@ export function uuid() {
 
 // Rotation mensuelle : équipes de service d'une rotation pour une date "AAAA-MM-JJ"
 export function equipesDuMois(rot, dateIso) {
-  if (!rot || !rot.actif || !rot.equipes?.length) return [];
-  const n = rot.equipes.length, groupes = Math.ceil(n / rot.par_mois);
-  const [y, m] = dateIso.split('-').map(Number), [y0, m0] = String(rot.mois_depart).split('-').map(Number);
-  const k = ((((y * 12 + m) - (y0 * 12 + m0)) % groupes) + groupes) % groupes;
-  return rot.equipes.slice(k * rot.par_mois, Math.min(k * rot.par_mois + rot.par_mois, n));
+  // Les équipes (tribus) de service d'un mois sont CHOISIES par le ministère : rien d'automatique
+  if (!rot || !rot.actif || !dateIso) return [];
+  return rot.choix?.[String(dateIso).slice(0, 7)] ?? [];
 }
