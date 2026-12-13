@@ -389,3 +389,31 @@ tr.vis-masque td { opacity: .5; }
 tr.vis-vedette td b { color: var(--vert); }
 .choix-deps fieldset.vedette { border-color: var(--or); background: var(--or-clair); }
 .choix-deps details summary { cursor: pointer; font-weight: 700; color: var(--muet); padding: 6px 2px; }
+
+/* Mot de passe */
+#nav button.moi { background: none; border: 0; cursor: pointer; font-family: inherit; text-decoration: underline dotted; text-underline-offset: 4px; }
+#nav button.moi:hover { color: #fff; }
+.code-mdp { font: 700 26px/1.2 Montserrat, sans-serif; letter-spacing: 1px; background: var(--creme, #F7F3EB); color: var(--vert, #114B3F); padding: 12px 16px; border-radius: 10px; text-align: center; user-select: all; }
+.outils-compte { white-space: nowrap; }
+
+/* Qui lit l'annonce : pasteur (bordeaux) / dirigeant (bleu) */
+:root { --pasteur: #7A2E3A; --pasteur-clair: #F6E6E8; --dirigeant: #245C8F; --dirigeant-clair: #E3EEF8; }
+.puce.lu-pasteur { background: var(--pasteur); color: #fff; border-color: var(--pasteur); }
+.puce.lu-dirigeant { background: var(--dirigeant); color: #fff; border-color: var(--dirigeant); }
+.annonce.validee.lu-pasteur { border-left-color: var(--pasteur); }
+.annonce.validee.lu-dirigeant { border-left-color: var(--dirigeant); }
+select.sel-lu.lu-pasteur { border-color: var(--pasteur); color: var(--pasteur); background-color: var(--pasteur-clair); font-weight: 600; }
+select.sel-lu.lu-dirigeant { border-color: var(--dirigeant); color: var(--dirigeant); background-color: var(--dirigeant-clair); font-weight: 600; }
+.col-annonces { border-radius: 10px; padding: 10px 14px; }
+.col-annonces.lu-pasteur { background: var(--pasteur-clair); border-top: 4px solid var(--pasteur); }
+.col-annonces.lu-dirigeant { background: var(--dirigeant-clair); border-top: 4px solid var(--dirigeant); }
+.col-annonces.lu-pasteur h4 { color: var(--pasteur); }
+.col-annonces.lu-dirigeant h4 { color: var(--dirigeant); }
+@media print { .col-annonces.lu-pasteur, .col-annonces.lu-dirigeant { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+
+/* Prière des serviteurs et équipes du mois */
+.priere-table select { min-width: 220px; }
+.priere-table input { min-width: 160px; }
+.pas-passes { margin-top: 10px; font-size: 13.5px; }
+.pas-passes p { margin: 4px 0; }
+.choix-equipes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 14px; margin: 10px 0; }
